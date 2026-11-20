@@ -37,3 +37,6 @@ These correct the text of release 0.1.0.
 - `README.md`, "Scope and limits": the maintainer keeps the copies of corpus files in step by
   checks that are not published, a reader can compare them with the archive in
   `loquitur-protocol`, and the repository the corpus is built from is not published.
+- `README.md`, "Signatures": the domain prefix of the signing message, whose bytes begin with
+  `LOQUITUR`, is a fixed technical constant that identifies the format; it is not a trademark
+  claim and does not change if the project's name changes.
