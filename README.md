@@ -412,10 +412,12 @@ implemented as written; it is not independent evidence that the specification is
   lowercase hexadecimal characters and compared as the whole string; the sidecar files carry
   the 64 characters alone.
 - **Signatures**: secp256k1 ECDSA-SHA256 with mandatory low-S, over the signing envelope v2 of
-  loquitur-protocol `docs/specification/signing-envelope-v2.md`: a fixed Loquitur prefix, then
-  the RFC 8785 bytes of an envelope whose payload, `registry_entry_signing_payload_v2`, is the
-  registry entry without `signature`, `anchor` and `anchored_at`, so anchoring never changes
-  signed bytes. This version
+  loquitur-protocol `docs/specification/signing-envelope-v2.md`: a fixed prefix whose bytes begin
+  with `LOQUITUR`, then the RFC 8785 bytes of an envelope whose payload,
+  `registry_entry_signing_payload_v2`, is the registry entry without `signature`, `anchor` and
+  `anchored_at`, so anchoring never changes signed bytes. The prefix is a fixed technical constant
+  that identifies the format: it is not a trademark claim, and it does not change if the project's
+  name changes. This version
   defines no earlier signing payload: a signature object without `payload_id` and
   `payload_version` breaks the entry's contract, and no option verifies it. A well-formed later
   payload is an unsupported version (`UNSUPPORTED_VERSION`, exit 4), and unknown payload
