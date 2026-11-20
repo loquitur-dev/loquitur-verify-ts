@@ -20,7 +20,7 @@ application's concern.
 
 <!-- lq-include: status -->
 - **0.1.1 preview (Alpha).** The API is not a stable contract and may change in a later 0.x
-  release. The package is not production-grade.
+  release. The package is not production-grade and not for use with real assets.
 - Not yet published to a package index: build it from a clone of `loquitur-verify-ts`
   ([Installation](https://github.com/loquitur-dev/loquitur-verify-ts/blob/main/README.md#installation)).
 - No independent cryptographic review of this protocol or its reference verifiers has been
@@ -154,8 +154,9 @@ part in any outcome (enforced by the allow-list in `scripts/check-verdict-path-i
 
 ## Requirements
 
-- Node.js 22 or later (`engines` in `package.json`). CI runs the suite on Node 22 and 24, on
-  Linux; the suite also passes on Windows locally. macOS is not tested. JSON is decoded by the
+- Node.js 22 or later (`engines` in `package.json`). Continuous integration runs the suite on
+  Node 22 and 24, on Linux only; the maintainer also runs it on Windows, with no published
+  record, and macOS is not tested. JSON is decoded by the
   package's own tokenizer, never by the host's `JSON.parse`, so a value the verifier hashes
   depends on the document's text alone.
 - An ES module consumer: the package is ESM only (`"type": "module"`), with no CommonJS build
@@ -189,9 +190,9 @@ npm install ../loquitur-verify-ts/loquitur-verify-0.1.1.tgz
 ## Try it
 
 <!-- lq-include: try-it -->
-`examples/verify-test-vectors.mjs` verifies the bundles in `test-vectors/` through the package's
-public entry point and compares each report with the outcome `test-vectors/verify.json` records
-for it. From a clone:
+`examples/verify-test-vectors.mjs` verifies five of the cases `test-vectors/verify.json` records,
+through the package's public entry point, and compares each report's status, verdict, exit code
+and per-check results with the outcome recorded for it. From a clone:
 
 ```bash
 npm ci
@@ -419,9 +420,10 @@ implemented as written; it is not independent evidence that the specification is
   `payload_version` breaks the entry's contract, and no option verifies it. A well-formed later
   payload is an unsupported version (`UNSUPPORTED_VERSION`, exit 4), and unknown payload
   metadata never falls back.
-- **Shared vectors**: the suite runs the cross-language vectors in `test-vectors/`: canonical
-  bytes, signature results, and full verify reports that `loquitur-verify` produced from the
-  same fixtures.
+- **Shared vectors**: the suite runs the vectors in `test-vectors/`: canonical bytes, signature
+  results and, for each verify case, the status, verdict, exit code and per-check results that
+  `verify.json` records. The comparison of full reports between the two verifiers is the
+  corpus's (`conformance-testing.md` section 7).
 
 ## Scope and limits
 
@@ -527,8 +529,10 @@ pins by digest. This repository reads that corpus and never changes it. Its own 
 `test-vectors/`, are local implementation tests: some files are identical to the corpus's, some
 differ, some exist only here, and none redefines what the protocol expects. The corpus is
 pinned by `CONFORMANCE_CONSUMER.json`, and the generated types by `SCHEMA_TYPES_LOCK.json`;
-`test-vectors/` is neither: the copies of corpus files it holds are kept in step with the
-pinned corpus by the maintainer's own checks; the corpus source is not published.
+`test-vectors/` is neither: the maintainer keeps the copies of corpus files it holds in step with
+the pinned corpus by checks that are not published, and a reader can compare them with the archive
+in `loquitur-protocol`. The repository the corpus is built from, `loquitur-conformance`, is not
+published.
 
 ## Links
 

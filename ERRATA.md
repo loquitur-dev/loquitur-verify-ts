@@ -22,3 +22,18 @@ These correct the text of release 0.1.0.
 - `SECURITY.md` and `threat-model.md` §15 of the protocol: the private key of the demo
   issuer key `demo-key-1` is in the public history of `loquitur-schemas`; the key is treated
   as compromised, is retired and must never be trusted for anything.
+- `CODE_OF_CONDUCT.md`: a conduct report that involves a vulnerability goes through
+  `SECURITY.md`, or through a private channel agreed with the maintainer. The earlier text
+  spoke of a "secure reporting channel", which `SECURITY.md` does not offer.
+- `README.md`, "Status": the package is not for use with real assets.
+- `README.md`, "Requirements": continuous integration runs the suite on Linux only; the
+  maintainer also runs it on Windows, with no published record. The earlier text said the
+  suite passes on Windows, which nothing published records.
+- `README.md`: `examples/verify-test-vectors.mjs` verifies five of the 29 recorded cases and
+  compares status, verdict, exit code and per-check results; the shared vectors record those
+  values, not full reports, and the comparison of full reports between the two verifiers is the
+  corpus's. The earlier text said the example verifies the bundles and that the vectors are full
+  reports.
+- `README.md`, "Scope and limits": the maintainer keeps the copies of corpus files in step by
+  checks that are not published, a reader can compare them with the archive in
+  `loquitur-protocol`, and the repository the corpus is built from is not published.
