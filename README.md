@@ -548,6 +548,11 @@ Licensed under either of
 at your option. The SPDX license expression is `MIT OR Apache-2.0`. Copyright 2026 Andrea Venè;
 [`NOTICE`](NOTICE) credits the third-party test data, which keeps its own license.
 
+Patents: the Apache License, Version 2.0 includes a patent license from each contributor (its
+section 3). The MIT license contains no express patent license, so a recipient who chooses MIT
+does not receive that patent license. The project makes no patent commitment beyond the licenses
+themselves.
+
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in
 this repository by you, as defined in the Apache-2.0 license, is dual licensed as above, without
 any additional terms or conditions. Every contribution carries a Developer Certificate of Origin
