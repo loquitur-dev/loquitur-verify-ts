@@ -84,7 +84,7 @@ members and not the informative ones.
 |---|---|---|---|
 | `OFFLINE_OK` | `PASS` | 0 | every requested check was established |
 | `OFFLINE_FAIL` | `FAIL` | 1 | a check did not hold, or content was refused |
-| `OFFLINE_REVIEW` | `REVIEW` | 2 | nothing failed, and a requested check is not established; `review_reasons` says why |
+| `OFFLINE_REVIEW` | `REVIEW` | 2 | nothing failed, and a review reason holds; `review_reasons` says which. Every requested check can still be established, as when the registry entry commits `WARN` or `REVIEW` |
 | `UNSUPPORTED_VERSION` | `null` | 4 | an object of a known type carries a well-formed version this verifier does not support; the single error `unsupported_version` names the object and the version |
 | `HOST_FAILURE` | `null` | 5 | the host failed an operation on the input; the failure is the host's, can be repeated, and says nothing about the evidence |
 
