@@ -19,7 +19,7 @@ application's concern.
 ## Status
 
 <!-- lq-include: status -->
-- **0.1.0 preview (Alpha).** The API is not a stable contract and may change in a later 0.x
+- **0.1.1 preview (Alpha).** The API is not a stable contract and may change in a later 0.x
   release. The package is not production-grade.
 - Not yet published to a package index: build it from a clone of `loquitur-verify-ts`
   ([Installation](https://github.com/loquitur-dev/loquitur-verify-ts/blob/main/README.md#installation)).
@@ -180,9 +180,9 @@ are the same in PowerShell and in a POSIX shell:
 ```bash
 cd loquitur-verify-ts
 npm ci
-npm pack        # builds dist/ and writes loquitur-verify-0.1.0.tgz
+npm pack        # builds dist/ and writes loquitur-verify-0.1.1.tgz
 cd ../your-project
-npm install ../loquitur-verify-ts/loquitur-verify-0.1.0.tgz
+npm install ../loquitur-verify-ts/loquitur-verify-0.1.1.tgz
 ```
 <!-- lq-include-end: installation -->
 
