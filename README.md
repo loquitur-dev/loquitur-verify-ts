@@ -32,6 +32,8 @@ application's concern.
 - What it does not check, and its limits:
   [What it does not verify](https://github.com/loquitur-dev/loquitur-verify-ts/blob/main/README.md#what-it-does-not-verify) and
   [Scope and limits](https://github.com/loquitur-dev/loquitur-verify-ts/blob/main/README.md#scope-and-limits).
+- What may change before 1.0.0, and how a change is announced:
+  [`STABILITY.md`](https://github.com/loquitur-dev/loquitur-verify-ts/blob/main/STABILITY.md).
 <!-- lq-include-end: status -->
 
 ## How this project is built
