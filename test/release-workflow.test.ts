@@ -39,6 +39,8 @@
 // - ci.yml's siblings job checks each sibling out at the commit its refs step names, the same tag
 //   on a tag, the branch of the same name or else the default branch on a pull request, the
 //   default branch on a push to main, and holds each checkout to that commit;
+// - ci.yml's dco job exempts Dependabot's commits, matched by name and address, and holds every
+//   other commit to a sign-off that matches its author;
 // - no `run:` script of either workflow pastes a `${{ ... }}` expression into its text.
 //
 // The files are read as text, line by line, by indentation: the repository has no YAML parser,
@@ -1009,4 +1011,65 @@ test("ci.yml holds each sibling checkout to the commit named for it", { skip: NO
   const unnamed = held(heads, SIBLINGS.slice(0, 2).map((repo) => `${repo}=${REFS_HEAD}`).join(" "));
   assert.equal(unnamed.status, 1, unnamed.out);
   assert.ok(unnamed.stdout.includes(`::error::no commit was named for ${SIBLINGS[2]}`), unnamed.out);
+});
+
+// The dco job holds every commit to a sign-off that matches its author, except Dependabot's,
+// whose sign-off line is Dependabot's own: the step is run over commits of a repository made here,
+// with `python3`, which runs the commit-message checker after it, stood in for.
+const DCO = "Every commit must carry a Signed-off-by matching its author";
+const DEPENDABOT: [string, string] = ["dependabot[bot]", "49699333+dependabot[bot]@users.noreply.github.com"];
+const PERSON: [string, string] = ["A Person", "person@example.invalid"];
+const GIT_ISOLATED = { GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+const NO_GIT = spawnSync("git", ["--version"], { encoding: "utf8" }).status === 0 ? false : "no git on this host to make the commits the dco step reads";
+const signed = (subject: string, [name, email]: [string, string]) => `${subject}\n\nSigned-off-by: ${name} <${email}>\n`;
+const DEPENDABOT_MESSAGE = "Bump an action\n\nSigned-off-by: dependabot[bot] <support@github.com>\n";
+
+/** The dco step over `commits`, each an author and its message, made on top of a base commit. */
+function runDco(commits: [[string, string], string][]) {
+  const dir = scratch();
+  const git = (args: string[], [name, email]: [string, string] = PERSON, input?: string) => {
+    const env = { ...process.env, ...GIT_ISOLATED, GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: email };
+    const done = spawnSync("git", args, { cwd: dir, env, input, encoding: "utf8" });
+    assert.equal(done.status, 0, done.stderr);
+    return done.stdout.trim();
+  };
+  try {
+    git(["init", "-q", "-b", "main"]);
+    git(["commit", "-q", "--allow-empty", "-F", "-"], PERSON, signed("Start", PERSON));
+    const base = git(["rev-parse", "HEAD"]);
+    for (const [author, message] of commits) git(["commit", "-q", "--allow-empty", "-F", "-"], author, message);
+    const head = git(["rev-parse", "HEAD"]);
+    const stubs = 'python3() { echo "commit-message checker run on $(($# - 1)) commit(s)"; }';
+    const script = stubs + "\n" + stepScript(DCO, ["ci.yml", CI]);
+    const env = { ...process.env, ...GIT_ISOLATED, BASE: base, HEAD_SHA: head, BEFORE: "", DEFAULT_BRANCH: "main", GITHUB_REF: "refs/pull/7/merge" };
+    const run = spawnSync(BASH!, ["--noprofile", "--norc", "-eo", "pipefail", "-c", script], { cwd: dir, env, encoding: "utf8" });
+    assert.equal(run.error, undefined);
+    return { status: run.status, out: run.stdout + run.stderr, stdout: run.stdout };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("ci.yml's dco step exempts Dependabot's commits and holds every other commit to its sign-off", { skip: NO_BASH || NO_GIT }, () => {
+  const run = runDco([
+    [DEPENDABOT, DEPENDABOT_MESSAGE],
+    [PERSON, signed("Say why", PERSON)],
+  ]);
+  assert.equal(run.status, 0, run.out);
+  assert.ok(run.stdout.includes("DCO OK: 2 commit(s) inspected: 1 signed off by their author, 1 by Dependabot and exempt"), run.out);
+  assert.ok(run.stdout.includes("commit-message checker run on 2 commit(s)"), run.out);
+  const cases: [string, [string, string]][] = [
+    ["a person", PERSON],
+    ["Dependabot's name only", [DEPENDABOT[0], PERSON[1]]],
+    ["Dependabot's address only", [PERSON[0], DEPENDABOT[1]]],
+  ];
+  for (const [label, author] of cases) {
+    const refused = runDco([
+      [PERSON, signed("Say why", PERSON)],
+      [author, DEPENDABOT_MESSAGE],
+    ]);
+    assert.equal(refused.status, 1, label + ": " + refused.out);
+    assert.ok(refused.stdout.includes("carries no matching Signed-off-by"), label + ": " + refused.out);
+    assert.ok(!refused.stdout.includes("commit-message checker"), label + ": " + refused.out);
+  }
 });
