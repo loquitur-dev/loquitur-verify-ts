@@ -36,6 +36,9 @@
 // - ci.yml's probe of the siblings skips a sibling that is not found, asks again after any other
 //   failure, and on a tag, which a release runs it for, fails rather than skip a sibling it
 //   could not probe;
+// - ci.yml's siblings job checks each sibling out at the commit its refs step names, the same tag
+//   on a tag, the branch of the same name or else the default branch on a pull request, the
+//   default branch on a push to main, and holds each checkout to that commit;
 // - no `run:` script of either workflow pastes a `${{ ... }}` expression into its text.
 //
 // The files are read as text, line by line, by indentation: the repository has no YAML parser,
@@ -780,4 +783,230 @@ test("ci.yml's probe asks again after a transient failure", { skip: NO_BASH }, (
   assert.equal(run.status, 0, run.out);
   assert.ok(run.outputs.includes("published=" + probedSiblings().join(" ")), run.outputs.join("\n"));
   assert.equal(run.attempts, probedSiblings().length + 1);
+});
+
+// The siblings job of ci.yml checks each sibling out at the commit its `refs` step names: on a tag,
+// the sibling's tag of the same name, waited for while it is not there yet; on a pull request, the
+// sibling's branch of the pull request's branch name, or else its default branch; on a push to
+// main, its default branch; on a run by hand, the branch of the run's name, or else the default
+// branch. Each checkout uses that commit, and the step after them holds each to it.
+//
+// In the stubs, `git` answers `git ls-remote` for a sibling with STUB_LISTING_<sibling, with `-`
+// written `_`>, followed by STUB_TAGS_<sibling> once STUB_TAG_AFTER listings have been made; the
+// first STUB_FAILURES listings fail as an unreachable server does. The arguments of each listing
+// are kept in the file `asked`, and `sleep` keeps each pause in the file `slept`. Bash builtins only.
+const REFS_STUBS = [
+  "git() {",
+  "  local count=0 repo listing tags",
+  "  if [ -f listings ]; then read -r count < listings; fi",
+  "  echo $((count + 1)) > listings",
+  '  echo "$*" >> asked',
+  '  if [ "$count" -lt "${STUB_FAILURES:-0}" ]; then',
+  "    echo \"fatal: unable to access 'https://github.com/o/r.git/': The requested URL returned error: 503\" >&2",
+  "    return 128",
+  "  fi",
+  '  repo="${3##*/}"',
+  '  repo="${repo%.git}"',
+  '  listing="STUB_LISTING_${repo//-/_}"',
+  '  tags="STUB_TAGS_${repo//-/_}"',
+  "  printf '%s' \"${!listing-}\"",
+  "  if [ \"$count\" -ge \"${STUB_TAG_AFTER:-0}\" ]; then printf '%s' \"${!tags-}\"; fi",
+  "}",
+  'sleep() { echo "$1" >> slept; }',
+].join("\n");
+const REFS = "Name the commit of each sibling for this run";
+const HELD = "Each sibling is checked out at the commit named for it";
+const REFS_HEAD = "1".repeat(40);
+const REFS_BRANCH = "2".repeat(40);
+const REFS_TAG_OBJECT = "3".repeat(40);
+const REFS_TAGGED = "4".repeat(40);
+const RELEASE_BRANCH = "release-0.1.1";
+const TAG = "v0.1.1";
+const ANNOTATED = `${REFS_TAG_OBJECT}\trefs/tags/${TAG}\n${REFS_TAGGED}\trefs/tags/${TAG}^{}\n`;
+const LIGHTWEIGHT = `${REFS_TAGGED}\trefs/tags/${TAG}\n`;
+const SIBLINGS = ["loquitur-protocol", "loquitur-schemas", "loquitur-verify-py"];
+
+/** What `git ls-remote --symref` prints for a sibling whose default branch is main. */
+const listingOf = (refs: [string, string][] = [], head = REFS_HEAD) =>
+  ["ref: refs/heads/main\tHEAD", `${head}\tHEAD`, ...refs.map(([name, sha]) => `${sha}\t${name}`)].map((line) => line + "\n").join("");
+
+/**
+ * A ci.yml step's script, run by bash in a new directory after `prelude`, as the runner runs a bash
+ * step; `setup` prepares the directory and may add to `env`. The lines of the files the stubs and
+ * the step write are read before the directory is removed.
+ */
+function runCiStep(name: string, env: Record<string, string>, prelude: string, setup: (dir: string) => void = () => {}) {
+  const dir = scratch();
+  try {
+    setup(dir);
+    const script = prelude + "\n" + stepScript(name, ["ci.yml", CI]);
+    const run = spawnSync(BASH!, ["--noprofile", "--norc", "-eo", "pipefail", "-c", script], { cwd: dir, env: { ...process.env, ...env }, encoding: "utf8" });
+    assert.equal(run.error, undefined);
+    const lines = (file: string) => {
+      try {
+        return readFileSync(join(dir, file), "utf8").split("\n").filter((line) => line !== "");
+      } catch {
+        return [];
+      }
+    };
+    return { status: run.status, out: run.stdout + run.stderr, stdout: run.stdout, output: lines("output"), slept: lines("slept"), asked: lines("asked") };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+interface RefsCase {
+  event: string;
+  refType: string;
+  refName: string;
+  headRef?: string;
+  listings?: Record<string, string>;
+  tags?: Record<string, string>;
+  failures?: number;
+  tagAfter?: number;
+}
+
+/** The `refs` step, run with git answering as the stubs say: the run, its outputs, the pauses and the listings asked. */
+function runRefs(c: RefsCase) {
+  const env: Record<string, string> = {
+    OWNER: "owner",
+    PUBLISHED: SIBLINGS.join(" "),
+    EVENT: c.event,
+    REF_TYPE: c.refType,
+    REF_NAME: c.refName,
+    HEAD_REF: c.headRef ?? "",
+    STUB_FAILURES: String(c.failures ?? 0),
+    STUB_TAG_AFTER: String(c.tagAfter ?? 0),
+  };
+  for (const repo of SIBLINGS) {
+    const key = repo.replace(/-/g, "_");
+    env["STUB_LISTING_" + key] = c.listings?.[repo] ?? listingOf();
+    env["STUB_TAGS_" + key] = c.tags?.[repo] ?? "";
+  }
+  const run = runCiStep(REFS, env, REFS_STUBS, (dir) => {
+    env.GITHUB_OUTPUT = join(dir, "output");
+    writeFileSync(env.GITHUB_OUTPUT, "");
+  });
+  const outputs = new Map(run.output.map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)] as [string, string]));
+  return { ...run, outputs };
+}
+
+test("ci.yml checks each sibling out at the commit its refs step names, and holds the checkout to it", () => {
+  const lines = CI.split("\n");
+  const at = (text: string) => lines.findIndex((line) => line.trim() === text);
+  const refs = at("- name: " + REFS);
+  const own = at("with: { path: loquitur-verify-ts }");
+  const held = at("- name: " + HELD);
+  assert.ok(refs !== -1 && own !== -1 && held !== -1, "the siblings job lacks the refs step, its own checkout or the step after the checkouts");
+  assert.ok(refs < own, "the commits are named after a checkout");
+  let last = -1;
+  for (const repo of SIBLINGS) {
+    const line = `with: { repository: "\${{ github.repository_owner }}/${repo}", path: ${repo}, ref: "\${{ steps.refs.outputs.${repo} }}" }`;
+    const index = at(line);
+    assert.ok(index > own, "the checkout of " + repo + " does not use the commit the refs step names");
+    last = Math.max(last, index);
+  }
+  assert.equal(held, last + 1, "the step that holds the checkouts does not follow the last of them");
+  const step = lines.slice(held, held + 5).map((line) => line.trim());
+  assert.ok(step.includes("PUBLISHED: ${{ steps.probe.outputs.published }}") && step.includes("RESOLVED: ${{ steps.refs.outputs.resolved }}"), step.join("\n"));
+  const refsStep = lines.slice(refs, own).map((line) => line.trim());
+  for (const env of [
+    'GIT_TERMINAL_PROMPT: "0"',
+    "PUBLISHED: ${{ steps.probe.outputs.published }}",
+    "EVENT: ${{ github.event_name }}",
+    "REF_TYPE: ${{ github.ref_type }}",
+    "REF_NAME: ${{ github.ref_name }}",
+    "HEAD_REF: ${{ github.head_ref }}",
+    "working-directory: ${{ runner.temp }}",
+  ]) {
+    assert.ok(refsStep.includes(env), "the refs step does not read " + env);
+  }
+});
+
+test("ci.yml's refs step reads each sibling at its tag of the same name on a tag", { skip: NO_BASH }, () => {
+  for (const [label, tag] of [["annotated", ANNOTATED], ["lightweight", LIGHTWEIGHT]] as const) {
+    const listings = Object.fromEntries(SIBLINGS.map((repo) => [repo, listingOf() + tag]));
+    const run = runRefs({ event: "push", refType: "tag", refName: TAG, listings });
+    assert.equal(run.status, 0, label + ": " + run.out);
+    for (const repo of SIBLINGS) assert.equal(run.outputs.get(repo), REFS_TAGGED, label);
+    assert.equal(run.outputs.get("resolved"), SIBLINGS.map((repo) => `${repo}=${REFS_TAGGED}`).join(" "), label);
+    assert.deepEqual(run.slept, [], label);
+    assert.ok(run.asked.every((line) => line.endsWith(`HEAD refs/tags/${TAG} refs/tags/${TAG}^{}`)), run.asked.join("\n"));
+  }
+});
+
+test("ci.yml's refs step waits for a sibling tag on a tag, and fails the job when it does not come", { skip: NO_BASH }, () => {
+  const missing = runRefs({ event: "push", refType: "tag", refName: TAG });
+  assert.equal(missing.status, 1, missing.out);
+  assert.ok(missing.stdout.includes(`::error::${SIBLINGS[0]} has no tag ${TAG} after 1200 seconds`), missing.out);
+  assert.deepEqual(missing.slept, Array(40).fill("30"));
+  assert.equal(missing.outputs.size, 0);
+  const tags = Object.fromEntries(SIBLINGS.map((repo) => [repo, ANNOTATED]));
+  const late = runRefs({ event: "push", refType: "tag", refName: TAG, tags, tagAfter: 3 });
+  assert.equal(late.status, 0, late.out);
+  for (const repo of SIBLINGS) assert.equal(late.outputs.get(repo), REFS_TAGGED);
+  assert.deepEqual(late.slept, ["30", "30", "30"]);
+});
+
+test("ci.yml's refs step reads a pull request's siblings at the branch of its name, or else the default branch", { skip: NO_BASH }, () => {
+  const listings = {
+    [SIBLINGS[0]!]: listingOf([[`refs/heads/${RELEASE_BRANCH}`, REFS_BRANCH]]),
+    // A branch whose name only ends in the one asked for is another branch.
+    [SIBLINGS[1]!]: listingOf([[`refs/heads/other/${RELEASE_BRANCH}`, REFS_BRANCH]]),
+  };
+  const run = runRefs({ event: "pull_request", refType: "branch", refName: "7/merge", headRef: RELEASE_BRANCH, listings });
+  assert.equal(run.status, 0, run.out);
+  assert.deepEqual(SIBLINGS.map((repo) => run.outputs.get(repo)), [REFS_BRANCH, REFS_HEAD, REFS_HEAD]);
+  assert.ok(run.stdout.includes(`${SIBLINGS[0]}: the branch ${RELEASE_BRANCH}, at ${REFS_BRANCH}`), run.out);
+  assert.ok(run.stdout.includes(`${SIBLINGS[1]}: the default branch main, at ${REFS_HEAD}`), run.out);
+  assert.ok(run.asked.every((line) => line.endsWith(`HEAD refs/heads/${RELEASE_BRANCH} refs/heads/${RELEASE_BRANCH}^{}`)), run.asked.join("\n"));
+  assert.deepEqual(run.slept, []);
+  const tagNamed = runRefs({ event: "pull_request", refType: "branch", refName: "7/merge", headRef: TAG });
+  assert.equal(tagNamed.status, 0, tagNamed.out);
+  assert.deepEqual(tagNamed.slept, [], "a pull request waited for a tag");
+});
+
+test("ci.yml's refs step reads the default branch of every sibling on a push to main", { skip: NO_BASH }, () => {
+  const listings = Object.fromEntries(SIBLINGS.map((repo) => [repo, listingOf([[`refs/heads/${RELEASE_BRANCH}`, REFS_BRANCH]])]));
+  const run = runRefs({ event: "push", refType: "branch", refName: "main", listings });
+  assert.equal(run.status, 0, run.out);
+  for (const repo of SIBLINGS) assert.equal(run.outputs.get(repo), REFS_HEAD);
+  assert.ok(run.asked.every((line) => line.endsWith(" HEAD")), run.asked.join("\n"));
+});
+
+test("ci.yml's refs step reads the branch of a run by hand's name", { skip: NO_BASH }, () => {
+  const listings = { [SIBLINGS[0]!]: listingOf([[`refs/heads/${RELEASE_BRANCH}`, REFS_BRANCH]]) };
+  const run = runRefs({ event: "workflow_dispatch", refType: "branch", refName: RELEASE_BRANCH, listings });
+  assert.equal(run.status, 0, run.out);
+  assert.deepEqual(SIBLINGS.map((repo) => run.outputs.get(repo)), [REFS_BRANCH, REFS_HEAD, REFS_HEAD]);
+});
+
+test("ci.yml's refs step asks again after a failed listing, and fails the job when none answers", { skip: NO_BASH }, () => {
+  const once = runRefs({ event: "push", refType: "branch", refName: "main", failures: 1 });
+  assert.equal(once.status, 0, once.out);
+  assert.deepEqual(once.slept, ["5"]);
+  const never = runRefs({ event: "pull_request", refType: "branch", refName: "7/merge", headRef: "x", failures: 99 });
+  assert.equal(never.status, 1, never.out);
+  assert.ok(never.stdout.includes(`::error::the refs of ${SIBLINGS[0]} could not be listed`), never.out);
+  assert.deepEqual(never.slept, ["5", "10", "20"]);
+  const short = runRefs({ event: "push", refType: "branch", refName: "main", listings: { [SIBLINGS[0]!]: listingOf([], "abc123") } });
+  assert.equal(short.status, 1, short.out);
+  assert.ok(short.stdout.includes(`::error::${SIBLINGS[0]} named no full commit SHA`), short.out);
+});
+
+test("ci.yml holds each sibling checkout to the commit named for it", { skip: NO_BASH }, () => {
+  const named = SIBLINGS.map((repo) => `${repo}=${REFS_HEAD}`).join(" ");
+  const held = (heads: Record<string, string>, resolved: string) =>
+    runCiStep(HELD, { PUBLISHED: Object.keys(heads).join(" "), RESOLVED: resolved }, 'git() { cat "$2.head"; }', (dir) => {
+      for (const [repo, sha] of Object.entries(heads)) writeFileSync(join(dir, repo + ".head"), sha + "\n");
+    });
+  const heads = Object.fromEntries(SIBLINGS.map((repo) => [repo, REFS_HEAD]));
+  const same = held(heads, named);
+  assert.equal(same.status, 0, same.out);
+  const moved = held({ ...heads, [SIBLINGS[1]!]: REFS_BRANCH }, named);
+  assert.equal(moved.status, 1, moved.out);
+  assert.ok(moved.stdout.includes(`::error::${SIBLINGS[1]} is checked out at ${REFS_BRANCH}`), moved.out);
+  const unnamed = held(heads, SIBLINGS.slice(0, 2).map((repo) => `${repo}=${REFS_HEAD}`).join(" "));
+  assert.equal(unnamed.status, 1, unnamed.out);
+  assert.ok(unnamed.stdout.includes(`::error::no commit was named for ${SIBLINGS[2]}`), unnamed.out);
 });

@@ -46,9 +46,9 @@ with a run on the new image.
    the version in `package.json` and `package-lock.json`, and the `CHANGELOG.md` section.
 2. `checks` (read only), once `verify` passes, runs [`ci.yml`](../../.github/workflows/ci.yml)
    on the tagged commit: every check a commit to the default branch runs. Its `siblings` job
-   checks out the sibling repositories at their default branch's head, not at a matching tag, so
-   the run depends on their state at that moment. A red `siblings` job on a tag is fixed in the
-   sibling and the run is started again; the tag is never moved.
+   checks out the sibling repositories each at its tag of the same name, and waits up to 20
+   minutes for a tag not pushed yet, so a release tag passes only when the four repositories are
+   tagged together, as the section below says.
 3. `build` (read only) installs the lockfile's tree with `npm ci --ignore-scripts`, builds the
    tarball with `npm pack`, whose `prepack` runs the publication guard and a clean build,
    searches every file of the tarball for the needles of `tools/public_boundary.json` with
@@ -183,10 +183,13 @@ by hand cannot publish anything to npm.
 A release made in step with `loquitur-protocol` and the other implementation repositories, as
 release 0.1.1 is, follows the order that
 [`docs/maintainers/releasing.md` of `loquitur-protocol`](https://github.com/loquitur-dev/loquitur-protocol/blob/main/docs/maintainers/releasing.md#releasing-the-four-repositories-together)
-gives: the four release branches are merged one after another in that order, the `siblings` jobs
-that fail until all four are merged are re-run, and only then is each repository tagged. A
-`siblings` job that fails while the default branches of the four repositories hold different
-releases is a step of that order; a failure of any other job is a defect. The heading of the
+gives. The four release branches carry one name, so that the `siblings` job of each pull request
+reads the other three release branches, and every job of the four pull requests passes before any
+is merged. They are then merged one after another in that order, in a short window; the run of
+each of the first three merges can fail its `siblings` job while a sibling's default branch still
+holds the earlier release, and that job is re-run after the fourth merge. Only then is each
+repository tagged, the four tags pushed within 20 minutes, since the `siblings` job of a tag reads
+each sibling at the same tag. A failure of any other job is a defect. The heading of the
 release in `CHANGELOG.md` is dated, `## [X.Y.Z] - YYYY-MM-DD`, in the last commit before the tag.
 
 ## The tag signing key
