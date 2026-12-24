@@ -74,7 +74,8 @@ declares the intake `directory_only`, and a run declared per intake is compared 
 of that intake for every run; a declared `trust_registry` of `null` is matched only by `null`.
 Two controls built from cases of the first root show the comparison finding a mixed intake and
 an ignored `null`. Without the variable these tests skip; with `LOQUITUR_REQUIRE_CORPUS` set they
-fail instead.
+fail instead. The `siblings` job of `.github/workflows/ci.yml` extracts the pinned archive from its
+checkout of `loquitur-protocol` and sets both variables.
 
 The repository stays runnable on its own: every dependency on a sibling is named here and in
 the skip message of the test that needs it, never reached implicitly through a path outside the

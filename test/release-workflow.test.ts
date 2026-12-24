@@ -41,6 +41,9 @@
 //   default branch on a push to main, and holds each checkout to that commit;
 // - ci.yml's dco job exempts Dependabot's commits, matched by name and address, and holds every
 //   other commit to a sign-off that matches its author;
+// - ci.yml's siblings job extracts the conformance archive loquitur-protocol pins, only when it is
+//   the archive CONFORMANCE_LOCK.json and CONFORMANCE_CONSUMER.json both name, and makes the
+//   corpus tests that read it fail rather than skip;
 // - no `run:` script of either workflow pastes a `${{ ... }}` expression into its text.
 //
 // The files are read as text, line by line, by indentation: the repository has no YAML parser,
@@ -50,6 +53,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1071,5 +1075,94 @@ test("ci.yml's dco step exempts Dependabot's commits and holds every other commi
     assert.equal(refused.status, 1, label + ": " + refused.out);
     assert.ok(refused.stdout.includes("carries no matching Signed-off-by"), label + ": " + refused.out);
     assert.ok(!refused.stdout.includes("commit-message checker"), label + ": " + refused.out);
+  }
+});
+
+const CORPUS = "Extract the conformance corpus that loquitur-protocol pins";
+
+function findPython(): string | null {
+  for (const candidate of [process.env.LOQUITUR_PYTHON, "python", "python3"].filter((c): c is string => Boolean(c))) {
+    const probe = spawnSync(candidate, ["--version"], { encoding: "utf8" });
+    if (!probe.error && probe.status === 0) return candidate;
+  }
+  return null;
+}
+const PYTHON = findPython();
+const NO_PYTHON = PYTHON === null ? "no Python interpreter on this host (LOQUITUR_PYTHON, python, python3)" : false;
+
+/**
+ * The corpus step run in a new workspace holding a loquitur-protocol whose lock pins a small
+ * archive of one corpus root, and this repository's consumer pin, each changed as given.
+ */
+function runCorpusStep(change: { archive?: (bytes: Buffer) => Buffer; lock?: (lock: Record<string, unknown>) => void; pin?: (pin: Record<string, unknown>) => void } = {}) {
+  const dir = scratch();
+  try {
+    const protocol = join(dir, "loquitur-protocol");
+    const consumer = join(dir, "loquitur-verify-ts");
+    mkdirSync(join(protocol, "conformance"), { recursive: true });
+    mkdirSync(consumer);
+    const zipPath = join(dir, "built.zip");
+    const made = spawnSync(PYTHON!, ["-I", "-c", [
+      "import sys, zipfile",
+      "with zipfile.ZipFile(sys.argv[1], 'w') as z:",
+      "    z.writestr('loquitur-conformance/vectors/verify.json', '{}')",
+      "    z.writestr('loquitur-conformance/conformance-manifest.json', '{}')",
+    ].join("\n"), zipPath], { encoding: "utf8" });
+    assert.equal(made.status, 0, made.stderr);
+    const built = readFileSync(zipPath);
+    const name = "loquitur-conformance-test.zip";
+    const digest = createHash("sha256").update(built).digest("hex");
+    const lock: Record<string, unknown> = { artifact: `conformance/${name}`, bytes: built.length, sha256: digest };
+    const pin: Record<string, unknown> = { bytes: built.length, name, sha256: digest };
+    change.lock?.(lock);
+    change.pin?.(pin);
+    writeFileSync(join(protocol, "conformance", name), change.archive ? change.archive(built) : built);
+    writeFileSync(join(protocol, "CONFORMANCE_LOCK.json"), JSON.stringify(lock));
+    writeFileSync(join(consumer, "CONFORMANCE_CONSUMER.json"), JSON.stringify({ canonical_artifact: pin }));
+    const githubEnv = join(dir, "github-env");
+    writeFileSync(githubEnv, "");
+    const runnerTemp = join(dir, "runner-temp").replace(/\\/g, "/");
+    mkdirSync(runnerTemp);
+    const script = 'python() { "$LQ_PYTHON" "$@"; }\n' + stepScript(CORPUS, ["ci.yml", CI]);
+    const env = { ...process.env, LQ_PYTHON: PYTHON!, RUNNER_TEMP: runnerTemp, GITHUB_ENV: githubEnv.replace(/\\/g, "/") };
+    const run = spawnSync(BASH!, ["--noprofile", "--norc", "-c", script], { cwd: dir, env, encoding: "utf8" });
+    assert.equal(run.error, undefined);
+    return { status: run.status, out: run.stdout + run.stderr, env: readFileSync(githubEnv, "utf8"), runnerTemp };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("ci.yml's corpus step runs where loquitur-protocol is checked out, before the suite", () => {
+  const steps = CI.split("\n");
+  const at = steps.findIndex((line) => line.trim() === "- name: " + CORPUS);
+  assert.ok(at !== -1, "ci.yml has no corpus step");
+  assert.equal(steps[at + 1 + steps.slice(at + 1).findIndex((line) => line.trim().startsWith("if:"))]!.trim(),
+    "if: contains(format(' {0} ', steps.probe.outputs.published), ' loquitur-protocol ')");
+  assert.ok(at < steps.findIndex((line) => line.trim() === "- name: Test (every sibling required)"), "the corpus is extracted after the suite runs");
+});
+
+test("ci.yml's corpus step extracts the pinned archive and requires the corpus", { skip: NO_BASH || NO_PYTHON }, () => {
+  const run = runCorpusStep();
+  assert.equal(run.status, 0, run.out);
+  const root = `${run.runnerTemp}/corpus/loquitur-conformance`;
+  assert.deepEqual(run.env.split(/\r?\n/).filter(Boolean).map((line) => line.replace(/\\/g, "/")), [
+    `LOQUITUR_CORPUS_ROOTS=${root}`, "LOQUITUR_REQUIRE_CORPUS=1",
+  ]);
+});
+
+test("ci.yml's corpus step refuses an archive that is not the one both pins name", { skip: NO_BASH || NO_PYTHON }, () => {
+  const cases: Array<[string, Parameters<typeof runCorpusStep>[0], string]> = [
+    ["a changed byte", { archive: (b) => { const c = Buffer.from(b); c.writeUInt8(c.readUInt8(c.length - 1) ^ 1, c.length - 1); return c; } }, "is not the archive CONFORMANCE_LOCK.json pins"],
+    ["another size in the lock", { lock: (l) => { l.bytes = Number(l.bytes) + 1; } }, "is not the archive CONFORMANCE_LOCK.json pins"],
+    ["another consumer digest", { pin: (p) => { p.sha256 = "0".repeat(64); } }, "CONFORMANCE_CONSUMER.json pins another archive"],
+    ["another consumer name", { pin: (p) => { p.name = "loquitur-conformance-other.zip"; } }, "CONFORMANCE_CONSUMER.json pins another archive"],
+    ["no archive at the lock's path", { lock: (l) => { l.artifact = "conformance/missing.zip"; } }, "is not a file"],
+  ];
+  for (const [label, change, message] of cases) {
+    const run = runCorpusStep(change);
+    assert.notEqual(run.status, 0, label + ": " + run.out);
+    assert.ok(run.out.includes(message), label + ": " + run.out);
+    assert.equal(run.env, "", label + ": the step wrote the environment of the steps after it");
   }
 });

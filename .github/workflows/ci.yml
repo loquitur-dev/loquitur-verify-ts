@@ -94,7 +94,8 @@ jobs:
     # three siblings are publicly readable, and only those are checked out and installed. When
     # all three are, LOQUITUR_REQUIRE_SIBLINGS makes a missing sibling a failure. When some are
     # not, a test that reads one of those skips and names it, and the job fails on a skip that
-    # names a sibling it did check out.
+    # names a sibling it did check out. With loquitur-protocol checked out, the job also extracts
+    # the conformance corpus it pins and runs this verifier on every run the corpus declares.
     #
     # Each sibling is checked out at the commit the `refs` step names for this run, by its full
     # SHA, and the step after the checkouts holds each checkout to that commit. The commit is:
@@ -301,6 +302,52 @@ jobs:
         run: |
           python -m pip install pip==26.2.1
           python -m pip install ./loquitur-verify-py
+      - name: Extract the conformance corpus that loquitur-protocol pins
+        # test/corpus-roots.test.ts verifies every run the corpus declares, and nothing else runs
+        # this verifier on the corpus. The archive is the one loquitur-protocol's
+        # CONFORMANCE_LOCK.json pins, held to the digest and size the lock names and to the pin
+        # this repository's CONFORMANCE_CONSUMER.json names, and extracted outside the checkouts.
+        # The steps after this one read the extraction through LOQUITUR_CORPUS_ROOTS, and
+        # LOQUITUR_REQUIRE_CORPUS makes a corpus they cannot read a failure instead of a skip.
+        # Without a checkout of loquitur-protocol there is no corpus to read, and the test skips
+        # naming no sibling, as the tests that read the protocol do.
+        if: contains(format(' {0} ', steps.probe.outputs.published), ' loquitur-protocol ')
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$(python -I - loquitur-protocol loquitur-verify-ts "$RUNNER_TEMP/corpus" <<'PY'
+          import hashlib
+          import json
+          import sys
+          import zipfile
+          from pathlib import Path
+
+          protocol, consumer, target = (Path(arg) for arg in sys.argv[1:4])
+          lock = json.loads((protocol / "CONFORMANCE_LOCK.json").read_text(encoding="utf-8"))
+          pin = json.loads((consumer / "CONFORMANCE_CONSUMER.json").read_text(encoding="utf-8"))["canonical_artifact"]
+          archive = protocol / lock["artifact"]
+          if not archive.is_file():
+              sys.exit(f"{archive} is not a file")
+          data = archive.read_bytes()
+          if hashlib.sha256(data).hexdigest() != lock["sha256"] or len(data) != lock["bytes"]:
+              sys.exit(f"{archive} is not the archive CONFORMANCE_LOCK.json pins")
+          if (pin["name"], pin["sha256"], pin["bytes"]) != (archive.name, lock["sha256"], lock["bytes"]):
+              sys.exit("CONFORMANCE_CONSUMER.json pins another archive than CONFORMANCE_LOCK.json")
+          target.mkdir(parents=True)
+          with zipfile.ZipFile(archive) as bundle:
+              tops = {name.split("/", 1)[0] for name in bundle.namelist()}
+              if len(tops) != 1:
+                  sys.exit(f"{archive} has {len(tops)} top-level entries, not one corpus root")
+              bundle.extractall(target)
+          root = target / tops.pop()
+          if not (root / "vectors" / "verify.json").is_file():
+              sys.exit(f"{root} holds no vectors/verify.json")
+          print(root)
+          PY
+          )"
+          echo "corpus root: $root"
+          echo "LOQUITUR_CORPUS_ROOTS=$root" >> "$GITHUB_ENV"
+          echo "LOQUITUR_REQUIRE_CORPUS=1" >> "$GITHUB_ENV"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"

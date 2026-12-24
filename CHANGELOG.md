@@ -73,6 +73,11 @@ a vocabulary or a vector.
   default branch. The job read the head of each sibling's default branch on every run before.
   `test/release-workflow.test.ts` runs the step that names the commits and the step that
   checks them.
+- `.github/workflows/ci.yml`, the `siblings` job: where `loquitur-protocol` is checked out, the
+  job extracts the conformance archive it pins, once the archive matches the digest and size of
+  its `CONFORMANCE_LOCK.json` and the pin in `CONFORMANCE_CONSUMER.json`, and the suite then
+  verifies every run the corpus declares; a corpus it cannot read fails the job instead of being
+  skipped. No workflow ran this verifier on the corpus before.
 - `test/corpus-roots.test.ts`: every run declared per intake is compared with the outcome of
   `directory_only`, the one intake this verifier declares, and a declared `trust_registry` of
   `null` is matched only by `null`. The test accepted whichever intake matched each run, and
