@@ -73,6 +73,10 @@ a vocabulary or a vector.
   default branch. The job read the head of each sibling's default branch on every run before.
   `test/release-workflow.test.ts` runs the step that names the commits and the step that
   checks them.
+- `test/corpus-roots.test.ts`: every run declared per intake is compared with the outcome of
+  `directory_only`, the one intake this verifier declares, and a declared `trust_registry` of
+  `null` is matched only by `null`. The test accepted whichever intake matched each run, and
+  ignored a declared `null`. Two controls made from corpus cases show both cases found.
 - `.github/workflows/ci.yml`, the `dco` job: a commit whose author is Dependabot, matched by name
   and address, is not held to a sign-off that matches its author, as `CONTRIBUTING.md` says of
   Dependabot's commits; every other commit still is. `test/release-workflow.test.ts` runs the

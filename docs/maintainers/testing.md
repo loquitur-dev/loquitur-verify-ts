@@ -69,8 +69,12 @@ $env:LOQUITUR_REQUIRE_SIBLINGS = "1"; npm test    # PowerShell
 corpus root is the directory that holds `vectors/`: once the conformance archive that
 `loquitur-protocol` pins in `CONFORMANCE_LOCK.json` is extracted, the archive's top-level
 directory, or any directory laid out as one. `test/corpus-roots.test.ts` verifies every run
-that each root declares and compares the reports with the declared outcomes. Without the
-variable that test skips.
+that each root declares and compares the reports with the declared outcomes. This verifier
+declares the intake `directory_only`, and a run declared per intake is compared with the outcome
+of that intake for every run; a declared `trust_registry` of `null` is matched only by `null`.
+Two controls built from cases of the first root show the comparison finding a mixed intake and
+an ignored `null`. Without the variable these tests skip; with `LOQUITUR_REQUIRE_CORPUS` set they
+fail instead.
 
 The repository stays runnable on its own: every dependency on a sibling is named here and in
 the skip message of the test that needs it, never reached implicitly through a path outside the
