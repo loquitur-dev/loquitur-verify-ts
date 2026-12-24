@@ -131,8 +131,11 @@ inspect or read a member for any reason other than finding nothing there throws
 does so for a directory on the member's path that the host fails to list. The layer is then
 refused, and its presence flags record what the verifier saw: a member in the reader's listing,
 or one a reader without a listing threw `BundleReadError` for, is present; a member whose entry
-the Node reader failed to reach or inspect was not seen. A run whose only errors are the host's
-is `HOST_FAILURE`; beside a content failure it is `OFFLINE_FAIL`. The input path is read as it
+the Node reader failed to reach or inspect was not seen. A refused layer fails, so such a run is
+`OFFLINE_FAIL`, exit 1, with the host error among its errors (`report-contract.md` section 3.1).
+A host failure on a document beside the bundle, the receipt included, refuses no layer: a run
+whose only errors are those, or a failure to list a directory that holds no declared member, is
+`HOST_FAILURE`, exit 5, and beside a content failure it is `OFFLINE_FAIL`. The input path is read as it
 is written (`report-contract.md` section 5.3): the empty path and a path longer than the host
 allows find nothing (`input_not_found`, `HOST_FAILURE`), and on Windows a device that Node's stat
 cannot describe, and every path in the named-pipe namespace, is `unsupported_input`.

@@ -121,7 +121,9 @@ for (const [entryName, verify] of ENTRIES) {
       OFFLINE_FAIL: verify(afterSealing(wrongManifestSidecar)),
       OFFLINE_REVIEW: verify(sealed(undeclareCanonicalInput)),
       UNSUPPORTED_VERSION: verify(sealed(unsupportedManifest)),
-      HOST_FAILURE: verifyBundleFiles(readerFailingOn(sealed(), "p1.json")),
+      // A host failure on a document beside the bundle refuses no layer; one on a bundle member
+      // does, and the run fails (section 3.1).
+      HOST_FAILURE: verifyBundleFiles(readerFailingOn(sealed(), "verification_receipt.json")),
     };
     for (const [status, report] of Object.entries(runs)) {
       assert.deepEqual([report.status, report.verdict, report.exit_code], [status, ...specified[status]!]);
@@ -134,6 +136,7 @@ for (const [entryName, verify] of ENTRIES) {
     const text = readSpecification(SPEC, DOCUMENT).replace(/\s+/g, " ");
     assert.ok(text.includes("The status of a run is the first of these that applies:"));
     assert.ok(text.includes("- the report carries an error whose class is *content* (§5.3);"));
+    assert.ok(text.includes("A host failure on a bundle member brings a failure condition with it: the row `manifest_read_failed`, `p1_read_failed` or `envelope_read_failed` refuses the layer that reads the member (`bundle-objects.md` §6), a refused layer fails, and the run is `OFFLINE_FAIL` with that host error among its errors, because rule 4 comes before rule 5."));
     const l2run = (receipt?: (r: Doc) => void, overrides: Doc = {}) => { const m = linkRun(receipt, overrides); return verify(m.bundle, m.options); };
     const withTrust = authRun(sealed());
     const { evaluationTime: _time, ...withoutTime } = withTrust;
@@ -141,7 +144,8 @@ for (const [entryName, verify] of ENTRIES) {
       "unsupported version beside a content failure": verify(sealed((b) => { unsupportedManifest(b); b.setBytes("p1.json", "{"); })).status,
       "content error": verify(afterSealing((b) => b.setBytes("manifest.json", "{"))).status,
       "host error beside a content error": verifyBundleFiles(readerFailingOn(afterSealing((b) => b.setBytes("envelope_env1.json", "{")), "p1.json")).status,
-      "host error alone": verifyBundleFiles(readerFailingOn(sealed(), "p1.json")).status,
+      "host error on a bundle member alone": verifyBundleFiles(readerFailingOn(sealed(), "p1.json")).status,
+      "host error on a document beside the bundle alone": verifyBundleFiles(readerFailingOn(sealed(), "verification_receipt.json")).status,
       "link does not hold": l2run(undefined, { policy_id: "loquitur.policy.other" }).status,
       "entry commits FAIL": l2run((r) => { r.status = "fail"; r.reason_codes = [...FAIL_CODES]; }, { verdict: "FAIL", reason_codes: [...FAIL_CODES] }).status,
       "trust registry does not hold": verify(sealed(), authRun(sealed(), { trust: revoked })).status,
@@ -158,7 +162,8 @@ for (const [entryName, verify] of ENTRIES) {
       "unsupported version beside a content failure": "UNSUPPORTED_VERSION",
       "content error": "OFFLINE_FAIL",
       "host error beside a content error": "OFFLINE_FAIL",
-      "host error alone": "HOST_FAILURE",
+      "host error on a bundle member alone": "OFFLINE_FAIL",
+      "host error on a document beside the bundle alone": "HOST_FAILURE",
       "link does not hold": "OFFLINE_FAIL",
       "entry commits FAIL": "OFFLINE_FAIL",
       "trust registry does not hold": "OFFLINE_FAIL",
@@ -443,6 +448,8 @@ const UNREACHABLE_CODES: Record<string, string> = {
   internal_error: "a library interface raises a fault instead of reporting it (section 4)",
 };
 
+/** The host rows on a bundle member: each refuses the layer that reads the member (section 3.1). */
+const MEMBER_READ_ROWS: readonly string[] = ["manifest_read_failed", "p1_read_failed", "envelope_read_failed"];
 const INPUT_REFUSALS = ["input_not_found", "invalid_zip", "archive_unsafe_member", "archive_safety_limit", "bundle_root_invalid", "archive_load_failed", "unsupported_input", "filesystem_error"];
 
 /** Run `fn` while node:fs refuses, with EACCES, to list every directory named `name`. */
@@ -540,7 +547,9 @@ test("every error code this package can emit, and its condition, section 5.3", S
     assert.equal(new Set(emitted).size, emitted.length, code_);
     assert.deepEqual(emitted, [...emitted].sort((a, b) => rows.indexOf(a) - rows.indexOf(b)), code_);
     const kind = classes.get(code_);
-    const status = kind === "not evidence" ? "UNSUPPORTED_VERSION" : kind === "host" && emitted.every((c) => HOST_ERROR_CODES.has(c)) ? "HOST_FAILURE" : "OFFLINE_FAIL";
+    // A host row on a bundle member refuses the layer that reads it, and the run fails (section 3.1).
+    const hostOnly = emitted.every((c) => HOST_ERROR_CODES.has(c) && !MEMBER_READ_ROWS.includes(c));
+    const status = kind === "not evidence" ? "UNSUPPORTED_VERSION" : kind === "host" && hostOnly ? "HOST_FAILURE" : "OFFLINE_FAIL";
     assert.equal(report.status, status, code_);
     assert.equal(report.verdict, status === "OFFLINE_FAIL" ? "FAIL" : null, code_);
     assert.equal(report.outcome.reason, emitted[0], code_);

@@ -1,7 +1,8 @@
 // A host failure is not an absent member (report-contract.md section 5.3). When the host fails to
 // list the input directory, the input is refused as a whole with filesystem_error; when it fails to
 // list a directory on a member's path, or to inspect an entry on it, the member is unread, and the
-// run reports the reading layer's *_read_failed error rather than a missing member. The root marker
+// run reports the reading layer's *_read_failed error rather than a missing member: the layer is
+// refused, and the run is OFFLINE_FAIL (report-contract.md section 3.1). The root marker
 // is found in the input's own listing by exact code units, so a host that ignores letter case does
 // not turn a directory holding MANIFEST.JSON into a bundle. A link resolving to itself is a path at
 // which nothing is found, as a missing entry is.
@@ -96,10 +97,21 @@ test("a host that fails to list the input directory refuses the input as filesys
 test("a declared member in a directory the host fails to list is unread, not missing", () => {
   onDisk(bundleWithSubdirectory(), (root) => {
     assert.deepEqual(withHostRefusing("readdirSync", isSub, () => surface(verifyBundle(root))), {
-      status: "HOST_FAILURE",
+      status: "OFFLINE_FAIL",
       reason: "bundle_inventory_failed",
       errors: ["bundle_inventory_failed", "manifest_read_failed"],
     });
+  });
+});
+
+test("an undeclared member in a directory the host fails to list refuses no layer: HOST_FAILURE", () => {
+  // bundle_inventory_failed is a host row that refuses no layer (bundle-objects.md section 1): no
+  // layer reads the member, so no failure condition comes with it and the run is HOST_FAILURE, the
+  // counterpart of the declared member above.
+  const bundle = Bundle.linkValid().setJson("sub/extra.json", { note: "undeclared, inside a subdirectory" });
+  onDisk(bundle, (root) => {
+    const report = withHostRefusing("readdirSync", isSub, () => verifyBundle(root));
+    assert.deepEqual([report.status, report.verdict, report.exit_code, report.errors.map((e) => e.code)], ["HOST_FAILURE", null, 5, ["bundle_inventory_failed"]]);
   });
 });
 
@@ -109,7 +121,7 @@ test("members the host fails to inspect are unread in every layer that reads the
   // at every level, and none of them reports a member as absent or as failing its contract.
   onDisk(bundleWithSubdirectory(), (root) => {
     assert.deepEqual(withHostRefusing("lstatSync", underRoot, () => surface(verifyBundle(root))), {
-      status: "HOST_FAILURE",
+      status: "OFFLINE_FAIL",
       reason: "bundle_inventory_failed",
       errors: ["bundle_inventory_failed", "manifest_read_failed", "p1_read_failed", "envelope_read_failed", "registry_link_read_failed"],
     });
@@ -173,8 +185,9 @@ test("an input path holding a NUL names nothing: input_not_found", () => {
 });
 
 // Host-class rows give HOST_FAILURE, exit 5 (report-contract.md section 3.1): nothing found at the
-// input path, a host that fails to list a directory or to inspect an entry, a member the host
-// fails to read. A content row beside them (the root marker, a device) stays OFFLINE_FAIL.
+// input path, a host that fails to list the input directory. A host failure on a member a layer
+// reads refuses that layer, and the run is OFFLINE_FAIL. A content row beside them (the root
+// marker, a device) stays OFFLINE_FAIL.
 test("an input that is a device is unsupported_input, not a host failure", () => {
   // The null device exists on every host and is neither a directory nor a regular file. On
   // Windows the host will not resolve \\.\nul, and that is not filesystem_error.

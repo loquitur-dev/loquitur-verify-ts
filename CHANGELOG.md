@@ -6,10 +6,10 @@ and the project targets semantic versioning once the public API stabilizes.
 
 ## [0.1.1]
 
-A documentation release of the 0.1 preview. It corrects and adds text, and adds release and
-repository checks; it changes no rule, schema, reason-code catalog, vocabulary, corpus, vector or
-verifier behavior. The package version is 0.1.1; the code of the package differs from 0.1.0 only in
-that number. `ERRATA.md` lists the errata of this release. `CONFORMANCE_CONSUMER.json` still names
+A release of the 0.1 preview. It corrects and adds text, adds release and repository checks, and
+fixes one place where the verifier did not do what the specification requires (see "Fixed"); it
+changes no rule, schema, reason-code catalog, vocabulary, corpus or vector. The package version is
+0.1.1. `ERRATA.md` lists the errata of this release. `CONFORMANCE_CONSUMER.json` still names
 `loquitur-protocol-0.1.0` and the release set `loquitur-release-set-0.1.0`: release 0.1.1 of the
 protocol changes no normative artifact, and the corpus is the same.
 
@@ -41,6 +41,22 @@ a vocabulary or a vector.
 - `README.md`, "Signatures": the domain prefix of the signing message, whose bytes begin with
   `LOQUITUR`, is a fixed technical constant that identifies the format; it is not a trademark
   claim and does not change if the project's name changes.
+
+### Fixed
+- When the host fails to read a bundle member that the manifest, P1 or envelope layer reads (a
+  file locked by another program, a file the user may not read), the run is now `OFFLINE_FAIL`,
+  verdict `FAIL`, exit 1, with the host error (`manifest_read_failed`, `p1_read_failed` or
+  `envelope_read_failed`) among its errors, as `report-contract.md` section 3.1 and
+  `bundle-objects.md` section 6 of the protocol require: the failure refuses the layer, and a
+  refused layer fails. Release 0.1.0 reported `HOST_FAILURE`, exit 5. A host failure on a document
+  beside the bundle (the receipt, the registry entry, the trust registry, the trust roots) refuses
+  no layer and is still `HOST_FAILURE`, exit 5, when nothing else fails.
+- Beside a registry entry, the same failures no longer make `registry_link` `null`. The documents
+  the link reads are the entry and the receipt; for a member a layer reads, the link is judged
+  over the digests that layer still has (`registry-link.md` section 4): a `manifest.json` the
+  host failed to read has no digest, so the link does not hold (`false`); a host failure on any
+  other member leaves the manifest digest, and the link holds unless the receipt names a P1
+  digest that a P1 the host failed to read cannot give.
 
 ### Changed
 - `SECURITY.md`: the response times are set for one maintainer with no deputy; during an
