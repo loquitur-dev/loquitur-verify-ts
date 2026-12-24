@@ -20,7 +20,9 @@ package index; see [Publishing to npm later](#publishing-to-npm-later).
   `package.json` and `package-lock.json` at the tagged commit.
 - It is annotated and signed with the maintainer's key: `git tag -s vX.Y.Z -m "vX.Y.Z"`.
 - It points at a commit on the default branch, whose `CHANGELOG.md` has a section headed
-  `## [X.Y.Z]`, or `## [X.Y.Z] - YYYY-MM-DD` with an ASCII hyphen, with text in it.
+  `## [X.Y.Z] - YYYY-MM-DD`, with an ASCII hyphen and a day of the calendar, with text in it. A dry
+  run also takes the undated `## [X.Y.Z]`, which the default branch carries until the last commit
+  before the tag.
 - It is never moved and never deleted. A release that turns out wrong is followed by a new
   version, never by a tag reused.
 

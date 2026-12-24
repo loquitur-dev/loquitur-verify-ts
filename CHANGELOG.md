@@ -81,7 +81,10 @@ a vocabulary or a vector.
 - `test/corpus-roots.test.ts`: every run declared per intake is compared with the outcome of
   `directory_only`, the one intake this verifier declares, and a declared `trust_registry` of
   `null` is matched only by `null`. The test accepted whichever intake matched each run, and
-  ignored a declared `null`. Two controls made from corpus cases show both cases found.
+  ignored a declared `null`. Two controls made from corpus cases show both cases found. A report
+  with no `trust_registry` member does not reproduce a declared `null` either.
+- `.github/workflows/release.yml`: a release tag needs the date in the heading of its
+  `CHANGELOG.md` section, a day of the calendar; a dry run accepts the undated heading, as before.
 - `.github/workflows/ci.yml`, the `dco` job: a commit whose author is Dependabot, matched by name
   and address, is not held to a sign-off that matches its author, as `CONTRIBUTING.md` says of
   Dependabot's commits; every other commit still is. `test/release-workflow.test.ts` runs the
