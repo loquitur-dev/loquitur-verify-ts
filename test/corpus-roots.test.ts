@@ -10,12 +10,18 @@
 // the members conformance-testing.md section 6 item 1 compares are compared: status, verdict, exit
 // code, reason, error codes, the checks requested and established, the review reasons, the
 // evaluation time, the trust-registry statuses and the object and version a version gate names, or,
-// for a run declared refused, the refusal and its exit code; a run declared per intake is
-// reproduced by either declaration. Without the variable the corpus test skips, saying why.
+// for a run declared refused, the refusal and its exit code. A declared `trust_registry` of `null`
+// is reproduced only by `null`, and an object only by an object. This verifier declares one intake,
+// `directory_only`, and a run declared per intake is reproduced by the declaration of that intake,
+// the same for every run (conformance-testing.md section 6 item 1); a run that declares no outcome
+// for it is a disagreement. Without the variable the corpus test skips, saying why, unless
+// LOQUITUR_REQUIRE_CORPUS is set, as the CI job that extracts the pinned corpus sets it: there a
+// missing corpus fails. The two controls at the end are made from cases of the first root, and show
+// the comparison refusing a mixed intake and an ignored `null`.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
 
 import { readDocumentPath, verifyBundle } from "../src/verify.ts";
@@ -26,6 +32,10 @@ const ROOTS = (process.env.LOQUITUR_CORPUS_ROOTS ?? "")
   .split(delimiter)
   .map((part) => part.trim())
   .filter((part) => part.length > 0);
+const CORPUS_REQUIRED = ["1", "true", "yes", "on"].includes((process.env.LOQUITUR_REQUIRE_CORPUS ?? "").trim().toLowerCase());
+const NO_CORPUS = ROOTS.length === 0 && !CORPUS_REQUIRED ? "LOQUITUR_CORPUS_ROOTS names no corpus root" : false;
+/** The one intake this verifier declares: it reads directory bundles and no archive. */
+const INTAKE = "directory_only";
 const COMPARED = [
   "status",
   "verdict",
@@ -94,9 +104,18 @@ function differences(expected: Run, actual: Run): string[] {
       found.push(`${member} is ${JSON.stringify(actual[member])}, declared ${JSON.stringify(expected[member])}`);
     }
   }
-  for (const [member, value] of Object.entries(expected.trust_registry ?? {})) {
-    const got = (actual.trust_registry ?? {})[member];
-    if (got !== value) found.push(`trust_registry.${member} is ${JSON.stringify(got)}, declared ${JSON.stringify(value)}`);
+  // An absent declaration leaves trust_registry unconstrained; a declared null is matched only by
+  // null, and a declared object only by an object, whose three statuses are then compared.
+  if ("trust_registry" in expected) {
+    const declared = expected.trust_registry;
+    const got = actual.trust_registry ?? null;
+    if (declared === null || got === null) {
+      if (declared !== got) found.push(`trust_registry is ${JSON.stringify(got)}, declared ${JSON.stringify(declared)}`);
+    } else {
+      for (const [member, value] of Object.entries(declared as Run)) {
+        if (got[member] !== value) found.push(`trust_registry.${member} is ${JSON.stringify(got[member])}, declared ${JSON.stringify(value)}`);
+      }
+    }
   }
   return found;
 }
@@ -127,14 +146,26 @@ function runOnce(vectors: string, run: Run): { report: Run | null; code: number 
   return { report: verifyBundle(target, opts) as unknown as Run, code: 0 };
 }
 
-function disagreements(root: string): { count: number; found: string[] } {
+function disagreements(root: string, intake: string = INTAKE): { count: number; found: string[] } {
   const vectors = join(root, "vectors");
   const runs = declaredRuns(root);
   const found: string[] = [];
   for (const [name, run] of runs) {
+    // One intake for the whole invocation: the declaration of the other intake never stands in.
+    let expected: Run | undefined = run.expected;
+    if (expected === undefined && run.expected_by_intake !== undefined) {
+      expected = (run.expected_by_intake as Record<string, Run>)[intake];
+      if (expected === undefined) {
+        found.push(`${name}: declares no outcome for the intake ${intake}`);
+        continue;
+      }
+    }
+    if (expected === undefined) {
+      found.push(`${name}: declares no outcome`);
+      continue;
+    }
     const { report, code } = runOnce(vectors, run);
-    const expected = run.expected;
-    if (expected !== undefined && expected.report === null) {
+    if (expected.report === null) {
       if (report !== null || code !== expected.exit_code) found.push(`${name}: declared a refusal with exit ${expected.exit_code}`);
       continue;
     }
@@ -142,12 +173,7 @@ function disagreements(root: string): { count: number; found: string[] } {
       found.push(`${name}: refused with exit ${code}, declared a report`);
       continue;
     }
-    const actual = surface(report);
-    if (expected !== undefined) {
-      for (const difference of differences(expected, actual)) found.push(`${name}: ${difference}`);
-    } else if (!Object.values(run.expected_by_intake as Record<string, Run>).some((declared) => differences(declared, actual).length === 0)) {
-      found.push(`${name}: matches no declared intake`);
-    }
+    for (const difference of differences(expected, surface(report))) found.push(`${name}: ${difference}`);
   }
   return { count: runs.size, found };
 }
@@ -159,8 +185,9 @@ for (const root of ROOTS) {
   });
 }
 
-test("the corpus roots are named", { skip: ROOTS.length === 0 ? "LOQUITUR_CORPUS_ROOTS names no corpus root" : false }, () => {
-  assert.ok(ROOTS.length > 0);
+test("the corpus roots are named", { skip: NO_CORPUS }, () => {
+  assert.ok(ROOTS.length > 0, "LOQUITUR_REQUIRE_CORPUS is set, but LOQUITUR_CORPUS_ROOTS names no corpus root");
+  for (const root of ROOTS) assert.ok(existsSync(join(root, "vectors", "verify.json")), `${root} holds no vectors/verify.json`);
 });
 
 test("a changed declaration is a disagreement", () => {
@@ -179,5 +206,83 @@ test("a changed declaration is a disagreement", () => {
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a declared null trust registry is matched only by null, and an object only by an object", () => {
+  const object = { authorization_status: "AUTHORIZED_ACTIVE_KEY", signature_status: "VALID_SIGNATURE", trust_registry_root_signature_status: "NO_PINNED_TRUST_ROOT" };
+  assert.deepEqual(differences({ trust_registry: null }, { trust_registry: null }), []);
+  assert.deepEqual(differences({ trust_registry: object }, { trust_registry: { ...object } }), []);
+  assert.equal(differences({ trust_registry: null }, { trust_registry: object }).length, 1);
+  assert.equal(differences({ trust_registry: object }, { trust_registry: null }).length, 1);
+  assert.equal(differences({ trust_registry: object }, { trust_registry: { ...object, signature_status: null } }).length, 1);
+  // An absent declaration constrains nothing.
+  assert.deepEqual(differences({}, { trust_registry: object }), []);
+});
+
+/**
+ * A corpus root in a new temporary directory holding only the runs `names` of verify.json under
+ * `source`, each changed by `change`, and the files they name.
+ */
+function corpusOf(source: string, names: string[], change: (runs: Record<string, Run>) => void): string {
+  const from = join(source, "vectors");
+  const declared = JSON.parse(readFileSync(join(from, "verify.json"), "utf8")) as Record<string, Run>;
+  const root = mkdtempSync(join(tmpdir(), "corpus-control-"));
+  const vectors = join(root, "vectors");
+  const copy = (relative: string) => {
+    const target = join(vectors, relative);
+    mkdirSync(dirname(target), { recursive: true });
+    cpSync(join(from, relative), target, { recursive: true });
+  };
+  const runs: Record<string, Run> = {};
+  for (const name of names) {
+    const run = declared[name];
+    assert.ok(run !== undefined, `${source} declares no run ${name}`);
+    runs[name] = structuredClone(run);
+    if (run.bundle) copy(join("bundles", run.bundle));
+    for (const member of ["input", "registry_entry", "trust_registry", "trust_root"]) if (run[member]) copy(run[member]);
+    for (const named of Object.values(run.vocabularies ?? {})) if (named) copy(named as string);
+  }
+  if (existsSync(join(from, "vocabularies", "baseline"))) copy(join("vocabularies", "baseline"));
+  change(runs);
+  writeFileSync(join(vectors, "verify.json"), JSON.stringify(runs));
+  return root;
+}
+
+test("a mixed intake is a disagreement: one intake answers every run", { skip: NO_CORPUS }, () => {
+  // Two archive cases, the first with its two declarations swapped. A verifier of either intake
+  // reproduces one of the two cases and not the other; matching each case against whichever
+  // declaration it reproduces would pass both.
+  const names = ["archive_intake_absolute_name", "archive_intake_bytes_after_end_record"];
+  const unchanged = corpusOf(ROOTS[0]!, names, () => {});
+  const swapped = corpusOf(ROOTS[0]!, names, (runs) => {
+    const first = runs[names[0]!]!.expected_by_intake;
+    [first.archive, first.directory_only] = [first.directory_only, first.archive];
+  });
+  const missing = corpusOf(ROOTS[0]!, names, (runs) => { delete runs[names[1]!]!.expected_by_intake.directory_only; });
+  try {
+    assert.deepEqual(disagreements(unchanged).found, []);
+    const found = disagreements(swapped).found;
+    assert.ok(found.length > 0, "the swapped declaration was not found");
+    for (const line of found) assert.ok(line.startsWith(`${names[0]}: `), line);
+    assert.deepEqual(disagreements(missing).found, [`${names[1]}: declares no outcome for the intake directory_only`]);
+  } finally {
+    for (const root of [unchanged, swapped, missing]) rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a declared null trust registry is part of the compared surface", { skip: NO_CORPUS }, () => {
+  // The case stops at a trust-registry row, so its report carries the three statuses; declared
+  // null, the report's object is a disagreement, and the other members alone would not show it.
+  const name = "authorization_active_with_revocation_reason_only";
+  const unchanged = corpusOf(ROOTS[0]!, [name], () => {});
+  const nulled = corpusOf(ROOTS[0]!, [name], (runs) => { runs[name]!.expected.trust_registry = null; });
+  try {
+    assert.deepEqual(disagreements(unchanged).found, []);
+    assert.deepEqual(disagreements(nulled).found, [
+      `${name}: trust_registry is {"authorization_status":"INVALID_TRUST_REGISTRY","signature_status":null,"trust_registry_root_signature_status":"ROOT_SIGNATURE_NOT_EVALUATED"}, declared null`,
+    ]);
+  } finally {
+    for (const root of [unchanged, nulled]) rmSync(root, { recursive: true, force: true });
   }
 });
