@@ -479,6 +479,21 @@ jobs:
       - name: Every file has its copyright and license (REUSE 3.3)
         run: reuse lint
 
+  dependency-audit:
+    # The dependency tree package-lock.json pins, checked against the advisories of the npm
+    # registry with `npm audit`, which comes with npm; no account or paid service is involved. A
+    # known advisory of any severity, in a runtime or a development dependency, fails the job; an
+    # advisory published after a run is found by the next run, since nothing here runs on a
+    # schedule.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - name: No known advisory in the locked dependencies
+        run: npm audit --audit-level=low
+
   dco:
     # CONTRIBUTING.md requires a Developer Certificate of Origin sign-off on every commit, and
     # this job enforces it: a policy no gate checks is satisfied by accident until the first
