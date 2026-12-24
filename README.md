@@ -525,6 +525,18 @@ implemented as written; it is not independent evidence that the specification is
   is not in canonical form the two verifiers record different digests in this informative member.
 - Verdict narrative rendering (explanations for several audiences) lives in the Python
   `loquitur-verify[narrative]` extra and is not replicated here.
+- Memory and time are bounded only by the input bounds, as `threat-model.md` section 4 says, and
+  within them some inputs cost much. A `manifest.json` within the 20 MiB member bound that
+  declares tens of thousands of deeply nested names makes the member-name conflict check keep
+  every directory each name implies: about 3 GB and over a minute of processor time for 61,000
+  names 125 levels deep, measured on one machine. Where the Node.js heap is limited to about
+  2 GB, such a manifest exhausts it, and Node.js ends the process with a fatal out-of-memory error
+  and no report, which the calling code cannot catch. The registry entry and the trust registry
+  have no size bound: the 20 MiB bound applies to bundle members only, and a 30 MB registry entry
+  cost up to about 3 GB. No such run gives `PASS`; one that completes is `OFFLINE_FAIL`. Verify
+  material from a party you do not trust in a process whose memory and time you limit, treat a
+  process that ends without a report as a failed run, and bound the size of the documents you
+  pass. `docs/preview-limitations.md` of `loquitur-protocol` lists the same limits.
 <!-- lq-include-end: scope-and-limits -->
 
 ## Conformance
