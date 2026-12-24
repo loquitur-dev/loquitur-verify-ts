@@ -73,7 +73,11 @@ In scope, for this repository:
 - canonicalization, strict JSON loading, hashing, signature verification, registry link,
   trust-registry authorization and trust-root authentication;
 - the directory reader: containment, links, reparse points and member names;
-- content of a bundle or a host document that makes the verifier throw, hang or exhaust memory;
+- content of a bundle or a host document that makes the verifier throw, hang or exhaust memory,
+  beyond the known costs the README states under "Scope and limits": a manifest that declares
+  many deeply nested names, and a registry entry or trust registry of any size, can cost much
+  memory and time, and where the Node.js heap is about 2 GB such a manifest ends the process
+  without a report;
 - a network access, or any path outside the allow-list of
   `scripts/check-verdict-path-isolation.mjs`, reachable from the verdict path;
 - the package contents, the publication guard and the build;

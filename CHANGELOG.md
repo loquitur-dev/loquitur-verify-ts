@@ -95,6 +95,11 @@ a vocabulary or a vector.
   documentation release changes no schema; release 0.2 is planned to list it as `revoked`.
 
 ### Added
+- `README.md`, "Scope and limits", and `SECURITY.md`: the known costs within the input bounds, as
+  `docs/preview-limitations.md` of `loquitur-protocol` lists them. A manifest that declares many
+  deeply nested names costs much memory and time, and neither the registry entry nor the trust
+  registry has a size bound. Where the Node.js heap is about 2 GB, such a manifest ends the
+  process without a report.
 - `README.md`: a section "How this project is built", the same in the four repositories.
 - `README.md`: the license section says that Apache-2.0 includes a patent license, that a
   recipient who chooses MIT does not receive it, and that the project makes no other patent
