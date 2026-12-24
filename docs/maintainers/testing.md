@@ -82,3 +82,11 @@ the skip message of the test that needs it, never reached implicitly through a p
 repository.
 
 See [`TEST_OWNERSHIP.md`](TEST_OWNERSHIP.md) for what this repository's tests own.
+
+## Dependency advisories
+
+The `dependency-audit` job of `ci.yml` runs `npm audit --audit-level=low` over the tree
+`package-lock.json` pins, runtime and development dependencies alike, and fails on any known
+advisory. It reads the npm registry's advisories, which need no account or paid service. The job
+runs on a push, on a pull request and before a release, not on a schedule, so an advisory published
+after a run is found by the next one.

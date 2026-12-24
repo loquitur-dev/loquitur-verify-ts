@@ -113,6 +113,8 @@ a vocabulary or a vector.
   published, the gates of a profile's 1.0.0, and that nothing should be used for real assets
   before an independent review. The same text is in the four repositories.
 - `ERRATA.md`: the errata of each release, with the rule for what an erratum is.
+- `.github/workflows/ci.yml`, the `dependency-audit` job: `npm audit --audit-level=low` over the
+  tree `package-lock.json` pins fails the run on a known advisory of any severity.
 - `docs/maintainers/releasing.md`: a release made with the other repositories follows the order
   that `docs/maintainers/releasing.md` of `loquitur-protocol` gives.
 
