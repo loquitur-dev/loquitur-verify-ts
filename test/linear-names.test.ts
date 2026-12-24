@@ -2,8 +2,11 @@
 // names (bundle-objects.md section 2) and the member reads of a large directory are linear.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
 import { conflictingNames } from "../src/verify-core.ts";
-import { Bundle, verifyOnDisk } from "./bundle-kit.ts";
+import { verifyBundle } from "../src/verify.ts";
+import { Bundle, tempDir } from "./bundle-kit.ts";
 
 function nested(count: number, depth: number): string[] {
   const prefix = Array.from({ length: depth }, (_, i) => `d${i}`).join("/");
@@ -24,11 +27,21 @@ test("conflictingNames still finds every conflict after the rewrite", () => {
   assert.deepEqual([...conflictingNames(["x/one", "x/two"])], []);
 });
 
-test("a directory bundle of 4000 undeclared members verifies in seconds", { timeout: 60000 }, () => {
+test("a directory bundle of 4000 undeclared members verifies in seconds", { timeout: 120000 }, () => {
+  // Only the verification is timed: writing and deleting 4000 files measures the filesystem, not
+  // the verifier, and is left out of the bound.
   const bundle = Bundle.linkValid();
   for (let i = 0; i < 4000; i++) bundle.files.set(`extra${i}.txt`, new Uint8Array([0x61]));
-  const started = Date.now();
-  const report = verifyOnDisk(bundle);
-  assert.equal(report.status, "OFFLINE_REVIEW");
-  assert.ok(Date.now() - started < 20000, `took ${Date.now() - started} ms`);
+  const dir = tempDir("linear-names");
+  try {
+    const root = bundle.writeTo(join(dir, "bundle"));
+    const started = Date.now();
+    const report = verifyBundle(root);
+    const elapsed = Date.now() - started;
+    assert.equal(report.status, "OFFLINE_REVIEW");
+    assert.deepEqual(report.review_reasons, ["bundle_extra_files"]);
+    assert.ok(elapsed < 20000, `took ${elapsed} ms`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
