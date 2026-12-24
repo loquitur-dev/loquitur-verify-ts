@@ -36,6 +36,14 @@
 // - ci.yml's probe of the siblings skips a sibling that is not found, asks again after any other
 //   failure, and on a tag, which a release runs it for, fails rather than skip a sibling it
 //   could not probe;
+// - ci.yml's siblings job checks each sibling out at the commit its refs step names, the same tag
+//   on a tag, the branch of the same name or else the default branch on a pull request, the
+//   default branch on a push to main, and holds each checkout to that commit;
+// - ci.yml's dco job exempts Dependabot's commits, matched by name and address, and holds every
+//   other commit to a sign-off that matches its author;
+// - ci.yml's siblings job extracts the conformance archive loquitur-protocol pins, only when it is
+//   the archive CONFORMANCE_LOCK.json and CONFORMANCE_CONSUMER.json both name, and makes the
+//   corpus tests that read it fail rather than skip;
 // - no `run:` script of either workflow pastes a `${{ ... }}` expression into its text.
 //
 // The files are read as text, line by line, by indentation: the repository has no YAML parser,
@@ -45,6 +53,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -512,18 +521,23 @@ test("a manual run on a tag is refused before anything else runs", { skip: NO_BA
 
 test("the verify job refuses a CHANGELOG section with no text", { skip: NO_BASH }, () => {
   const step = "The CHANGELOG has a section for the version, with text in it";
-  const cases: [string, string, RegExp | null][] = [
+  const cases: [string, string, RegExp | null, string?][] = [
+    ["a tag with a date", "## [1.2.3] - 2026-10-17\n\nThe text.\n", null, "push"],
+    ["a tag with a leap day", "## [1.2.3] - 2028-02-29\n\nThe text.\n", null, "push"],
+    ["a tag with no date", "## [1.2.3]\n\nThe text.\n", /carries no date; a release tag needs/, "push"],
+    ["a tag with a day that does not exist", "## [1.2.3] - 2026-02-30\n\nThe text.\n", /names no calendar day: 2026-02-30/, "push"],
+    ["a tag with a month that does not exist", "## [1.2.3] - 2026-13-01\n\nThe text.\n", /names no calendar day: 2026-13-01/, "push"],
     ["with text", "# Changelog\n\n## [1.2.3] - 2026-10-17\n\n### Added\n- a thing\n\n## [1.2.2]\n\nolder\n", null],
     ["text after blank lines, at the end", "# Changelog\n\n## [1.2.3]\n\n\nThe text.\n", null],
     ["empty before the next section", "# Changelog\n\n## [1.2.3]\n\n## [1.2.2]\n\nolder\n", /section for 1\.2\.3 has no text/],
     ["empty at the end of the file", "# Changelog\n\n## [1.2.2]\n\nolder\n\n## [1.2.3]\n\n", /section for 1\.2\.3 has no text/],
     ["no section", "# Changelog\n\n## [1.2.2]\n\nolder\n", /has no section heading for 1\.2\.3/],
   ];
-  for (const [label, changelog, refusal] of cases) {
+  for (const [label, changelog, refusal, event = "workflow_dispatch"] of cases) {
     const dir = scratch();
     try {
       writeFileSync(join(dir, "CHANGELOG.md"), changelog);
-      const run = runStep(step, dir, { VERSION: "1.2.3" });
+      const run = runStep(step, dir, { VERSION: "1.2.3", EVENT: event });
       if (refusal === null) {
         assert.equal(run.status, 0, label + ": " + run.out);
       } else {
@@ -780,4 +794,395 @@ test("ci.yml's probe asks again after a transient failure", { skip: NO_BASH }, (
   assert.equal(run.status, 0, run.out);
   assert.ok(run.outputs.includes("published=" + probedSiblings().join(" ")), run.outputs.join("\n"));
   assert.equal(run.attempts, probedSiblings().length + 1);
+});
+
+// The siblings job of ci.yml checks each sibling out at the commit its `refs` step names: on a tag,
+// the sibling's tag of the same name, waited for while it is not there yet; on a pull request, the
+// sibling's branch of the pull request's branch name, or else its default branch; on a push to
+// main, its default branch; on a run by hand, the branch of the run's name, or else the default
+// branch. Each checkout uses that commit, and the step after them holds each to it.
+//
+// In the stubs, `git` answers `git ls-remote` for a sibling with STUB_LISTING_<sibling, with `-`
+// written `_`>, followed by STUB_TAGS_<sibling> once STUB_TAG_AFTER listings have been made; the
+// first STUB_FAILURES listings fail as an unreachable server does. The arguments of each listing
+// are kept in the file `asked`, and `sleep` keeps each pause in the file `slept`. Bash builtins only.
+const REFS_STUBS = [
+  "git() {",
+  "  local count=0 repo listing tags",
+  "  if [ -f listings ]; then read -r count < listings; fi",
+  "  echo $((count + 1)) > listings",
+  '  echo "$*" >> asked',
+  '  if [ "$count" -lt "${STUB_FAILURES:-0}" ]; then',
+  "    echo \"fatal: unable to access 'https://github.com/o/r.git/': The requested URL returned error: 503\" >&2",
+  "    return 128",
+  "  fi",
+  '  repo="${3##*/}"',
+  '  repo="${repo%.git}"',
+  '  listing="STUB_LISTING_${repo//-/_}"',
+  '  tags="STUB_TAGS_${repo//-/_}"',
+  "  printf '%s' \"${!listing-}\"",
+  "  if [ \"$count\" -ge \"${STUB_TAG_AFTER:-0}\" ]; then printf '%s' \"${!tags-}\"; fi",
+  "}",
+  'sleep() { echo "$1" >> slept; }',
+].join("\n");
+const REFS = "Name the commit of each sibling for this run";
+const HELD = "Each sibling is checked out at the commit named for it";
+const REFS_HEAD = "1".repeat(40);
+const REFS_BRANCH = "2".repeat(40);
+const REFS_TAG_OBJECT = "3".repeat(40);
+const REFS_TAGGED = "4".repeat(40);
+const RELEASE_BRANCH = "release-0.1.1";
+const TAG = "v0.1.1";
+const ANNOTATED = `${REFS_TAG_OBJECT}\trefs/tags/${TAG}\n${REFS_TAGGED}\trefs/tags/${TAG}^{}\n`;
+const LIGHTWEIGHT = `${REFS_TAGGED}\trefs/tags/${TAG}\n`;
+const SIBLINGS = ["loquitur-protocol", "loquitur-schemas", "loquitur-verify-py"];
+
+/** What `git ls-remote --symref` prints for a sibling whose default branch is main. */
+const listingOf = (refs: [string, string][] = [], head = REFS_HEAD) =>
+  ["ref: refs/heads/main\tHEAD", `${head}\tHEAD`, ...refs.map(([name, sha]) => `${sha}\t${name}`)].map((line) => line + "\n").join("");
+
+/**
+ * A ci.yml step's script, run by bash in a new directory after `prelude`, as the runner runs a bash
+ * step; `setup` prepares the directory and may add to `env`. The lines of the files the stubs and
+ * the step write are read before the directory is removed.
+ */
+function runCiStep(name: string, env: Record<string, string>, prelude: string, setup: (dir: string) => void = () => {}) {
+  const dir = scratch();
+  try {
+    setup(dir);
+    const script = prelude + "\n" + stepScript(name, ["ci.yml", CI]);
+    const run = spawnSync(BASH!, ["--noprofile", "--norc", "-eo", "pipefail", "-c", script], { cwd: dir, env: { ...process.env, ...env }, encoding: "utf8" });
+    assert.equal(run.error, undefined);
+    const lines = (file: string) => {
+      try {
+        return readFileSync(join(dir, file), "utf8").split("\n").filter((line) => line !== "");
+      } catch {
+        return [];
+      }
+    };
+    return { status: run.status, out: run.stdout + run.stderr, stdout: run.stdout, output: lines("output"), slept: lines("slept"), asked: lines("asked") };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+interface RefsCase {
+  event: string;
+  refType: string;
+  refName: string;
+  headRef?: string;
+  listings?: Record<string, string>;
+  tags?: Record<string, string>;
+  failures?: number;
+  tagAfter?: number;
+}
+
+/** The `refs` step, run with git answering as the stubs say: the run, its outputs, the pauses and the listings asked. */
+function runRefs(c: RefsCase) {
+  const env: Record<string, string> = {
+    OWNER: "owner",
+    PUBLISHED: SIBLINGS.join(" "),
+    EVENT: c.event,
+    REF_TYPE: c.refType,
+    REF_NAME: c.refName,
+    HEAD_REF: c.headRef ?? "",
+    STUB_FAILURES: String(c.failures ?? 0),
+    STUB_TAG_AFTER: String(c.tagAfter ?? 0),
+  };
+  for (const repo of SIBLINGS) {
+    const key = repo.replace(/-/g, "_");
+    env["STUB_LISTING_" + key] = c.listings?.[repo] ?? listingOf();
+    env["STUB_TAGS_" + key] = c.tags?.[repo] ?? "";
+  }
+  const run = runCiStep(REFS, env, REFS_STUBS, (dir) => {
+    env.GITHUB_OUTPUT = join(dir, "output");
+    writeFileSync(env.GITHUB_OUTPUT, "");
+  });
+  const outputs = new Map(run.output.map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)] as [string, string]));
+  return { ...run, outputs };
+}
+
+test("ci.yml checks each sibling out at the commit its refs step names, and holds the checkout to it", () => {
+  const lines = CI.split("\n");
+  const at = (text: string) => lines.findIndex((line) => line.trim() === text);
+  const refs = at("- name: " + REFS);
+  const own = at("with: { path: loquitur-verify-ts }");
+  const held = at("- name: " + HELD);
+  assert.ok(refs !== -1 && own !== -1 && held !== -1, "the siblings job lacks the refs step, its own checkout or the step after the checkouts");
+  assert.ok(refs < own, "the commits are named after a checkout");
+  let last = -1;
+  for (const repo of SIBLINGS) {
+    const line = `with: { repository: "\${{ github.repository_owner }}/${repo}", path: ${repo}, ref: "\${{ steps.refs.outputs.${repo} }}" }`;
+    const index = at(line);
+    assert.ok(index > own, "the checkout of " + repo + " does not use the commit the refs step names");
+    last = Math.max(last, index);
+  }
+  assert.equal(held, last + 1, "the step that holds the checkouts does not follow the last of them");
+  const step = lines.slice(held, held + 5).map((line) => line.trim());
+  assert.ok(step.includes("PUBLISHED: ${{ steps.probe.outputs.published }}") && step.includes("RESOLVED: ${{ steps.refs.outputs.resolved }}"), step.join("\n"));
+  const refsStep = lines.slice(refs, own).map((line) => line.trim());
+  for (const env of [
+    'GIT_TERMINAL_PROMPT: "0"',
+    "PUBLISHED: ${{ steps.probe.outputs.published }}",
+    "EVENT: ${{ github.event_name }}",
+    "REF_TYPE: ${{ github.ref_type }}",
+    "REF_NAME: ${{ github.ref_name }}",
+    "HEAD_REF: ${{ github.head_ref }}",
+    "working-directory: ${{ runner.temp }}",
+  ]) {
+    assert.ok(refsStep.includes(env), "the refs step does not read " + env);
+  }
+});
+
+test("ci.yml's refs step reads each sibling at its tag of the same name on a tag", { skip: NO_BASH }, () => {
+  for (const [label, tag] of [["annotated", ANNOTATED], ["lightweight", LIGHTWEIGHT]] as const) {
+    const listings = Object.fromEntries(SIBLINGS.map((repo) => [repo, listingOf() + tag]));
+    const run = runRefs({ event: "push", refType: "tag", refName: TAG, listings });
+    assert.equal(run.status, 0, label + ": " + run.out);
+    for (const repo of SIBLINGS) assert.equal(run.outputs.get(repo), REFS_TAGGED, label);
+    assert.equal(run.outputs.get("resolved"), SIBLINGS.map((repo) => `${repo}=${REFS_TAGGED}`).join(" "), label);
+    assert.deepEqual(run.slept, [], label);
+    assert.ok(run.asked.every((line) => line.endsWith(`HEAD refs/tags/${TAG} refs/tags/${TAG}^{}`)), run.asked.join("\n"));
+  }
+});
+
+test("ci.yml's refs step waits for a sibling tag on a tag, and fails the job when it does not come", { skip: NO_BASH }, () => {
+  const missing = runRefs({ event: "push", refType: "tag", refName: TAG });
+  assert.equal(missing.status, 1, missing.out);
+  assert.ok(missing.stdout.includes(`::error::${SIBLINGS[0]} has no tag ${TAG} after 1200 seconds`), missing.out);
+  assert.deepEqual(missing.slept, Array(40).fill("30"));
+  assert.equal(missing.outputs.size, 0);
+  const tags = Object.fromEntries(SIBLINGS.map((repo) => [repo, ANNOTATED]));
+  const late = runRefs({ event: "push", refType: "tag", refName: TAG, tags, tagAfter: 3 });
+  assert.equal(late.status, 0, late.out);
+  for (const repo of SIBLINGS) assert.equal(late.outputs.get(repo), REFS_TAGGED);
+  assert.deepEqual(late.slept, ["30", "30", "30"]);
+});
+
+test("ci.yml's refs step reads a pull request's siblings at the branch of its name, or else the default branch", { skip: NO_BASH }, () => {
+  const listings = {
+    [SIBLINGS[0]!]: listingOf([[`refs/heads/${RELEASE_BRANCH}`, REFS_BRANCH]]),
+    // A branch whose name only ends in the one asked for is another branch.
+    [SIBLINGS[1]!]: listingOf([[`refs/heads/other/${RELEASE_BRANCH}`, REFS_BRANCH]]),
+  };
+  const run = runRefs({ event: "pull_request", refType: "branch", refName: "7/merge", headRef: RELEASE_BRANCH, listings });
+  assert.equal(run.status, 0, run.out);
+  assert.deepEqual(SIBLINGS.map((repo) => run.outputs.get(repo)), [REFS_BRANCH, REFS_HEAD, REFS_HEAD]);
+  assert.ok(run.stdout.includes(`${SIBLINGS[0]}: the branch ${RELEASE_BRANCH}, at ${REFS_BRANCH}`), run.out);
+  assert.ok(run.stdout.includes(`${SIBLINGS[1]}: the default branch main, at ${REFS_HEAD}`), run.out);
+  assert.ok(run.asked.every((line) => line.endsWith(`HEAD refs/heads/${RELEASE_BRANCH} refs/heads/${RELEASE_BRANCH}^{}`)), run.asked.join("\n"));
+  assert.deepEqual(run.slept, []);
+  const tagNamed = runRefs({ event: "pull_request", refType: "branch", refName: "7/merge", headRef: TAG });
+  assert.equal(tagNamed.status, 0, tagNamed.out);
+  assert.deepEqual(tagNamed.slept, [], "a pull request waited for a tag");
+});
+
+test("ci.yml's refs step reads the default branch of every sibling on a push to main", { skip: NO_BASH }, () => {
+  const listings = Object.fromEntries(SIBLINGS.map((repo) => [repo, listingOf([[`refs/heads/${RELEASE_BRANCH}`, REFS_BRANCH]])]));
+  const run = runRefs({ event: "push", refType: "branch", refName: "main", listings });
+  assert.equal(run.status, 0, run.out);
+  for (const repo of SIBLINGS) assert.equal(run.outputs.get(repo), REFS_HEAD);
+  assert.ok(run.asked.every((line) => line.endsWith(" HEAD")), run.asked.join("\n"));
+});
+
+test("ci.yml's refs step reads the branch of a run by hand's name", { skip: NO_BASH }, () => {
+  const listings = { [SIBLINGS[0]!]: listingOf([[`refs/heads/${RELEASE_BRANCH}`, REFS_BRANCH]]) };
+  const run = runRefs({ event: "workflow_dispatch", refType: "branch", refName: RELEASE_BRANCH, listings });
+  assert.equal(run.status, 0, run.out);
+  assert.deepEqual(SIBLINGS.map((repo) => run.outputs.get(repo)), [REFS_BRANCH, REFS_HEAD, REFS_HEAD]);
+});
+
+test("ci.yml's refs step asks again after a failed listing, and fails the job when none answers", { skip: NO_BASH }, () => {
+  const once = runRefs({ event: "push", refType: "branch", refName: "main", failures: 1 });
+  assert.equal(once.status, 0, once.out);
+  assert.deepEqual(once.slept, ["5"]);
+  const never = runRefs({ event: "pull_request", refType: "branch", refName: "7/merge", headRef: "x", failures: 99 });
+  assert.equal(never.status, 1, never.out);
+  assert.ok(never.stdout.includes(`::error::the refs of ${SIBLINGS[0]} could not be listed`), never.out);
+  assert.deepEqual(never.slept, ["5", "10", "20"]);
+  const short = runRefs({ event: "push", refType: "branch", refName: "main", listings: { [SIBLINGS[0]!]: listingOf([], "abc123") } });
+  assert.equal(short.status, 1, short.out);
+  assert.ok(short.stdout.includes(`::error::${SIBLINGS[0]} named no full commit SHA`), short.out);
+});
+
+test("ci.yml holds each sibling checkout to the commit named for it", { skip: NO_BASH }, () => {
+  const named = SIBLINGS.map((repo) => `${repo}=${REFS_HEAD}`).join(" ");
+  const held = (heads: Record<string, string>, resolved: string) =>
+    runCiStep(HELD, { PUBLISHED: Object.keys(heads).join(" "), RESOLVED: resolved }, 'git() { cat "$2.head"; }', (dir) => {
+      for (const [repo, sha] of Object.entries(heads)) writeFileSync(join(dir, repo + ".head"), sha + "\n");
+    });
+  const heads = Object.fromEntries(SIBLINGS.map((repo) => [repo, REFS_HEAD]));
+  const same = held(heads, named);
+  assert.equal(same.status, 0, same.out);
+  const moved = held({ ...heads, [SIBLINGS[1]!]: REFS_BRANCH }, named);
+  assert.equal(moved.status, 1, moved.out);
+  assert.ok(moved.stdout.includes(`::error::${SIBLINGS[1]} is checked out at ${REFS_BRANCH}`), moved.out);
+  const unnamed = held(heads, SIBLINGS.slice(0, 2).map((repo) => `${repo}=${REFS_HEAD}`).join(" "));
+  assert.equal(unnamed.status, 1, unnamed.out);
+  assert.ok(unnamed.stdout.includes(`::error::no commit was named for ${SIBLINGS[2]}`), unnamed.out);
+});
+
+// The dco job holds every commit to a sign-off that matches its author, except Dependabot's,
+// whose sign-off line is Dependabot's own: the step is run over commits of a repository made here,
+// with `python3`, which runs the commit-message checker after it, stood in for.
+const DCO = "Every commit must carry a Signed-off-by matching its author";
+const DEPENDABOT: [string, string] = ["dependabot[bot]", "49699333+dependabot[bot]@users.noreply.github.com"];
+const PERSON: [string, string] = ["A Person", "person@example.invalid"];
+const GIT_ISOLATED = { GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+const NO_GIT = spawnSync("git", ["--version"], { encoding: "utf8" }).status === 0 ? false : "no git on this host to make the commits the dco step reads";
+const signed = (subject: string, [name, email]: [string, string]) => `${subject}\n\nSigned-off-by: ${name} <${email}>\n`;
+const DEPENDABOT_MESSAGE = "Bump an action\n\nSigned-off-by: dependabot[bot] <support@github.com>\n";
+
+/** The dco step over `commits`, each an author and its message, made on top of a base commit. */
+function runDco(commits: [[string, string], string][]) {
+  const dir = scratch();
+  const git = (args: string[], [name, email]: [string, string] = PERSON, input?: string) => {
+    const env = { ...process.env, ...GIT_ISOLATED, GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: email };
+    const done = spawnSync("git", args, { cwd: dir, env, input, encoding: "utf8" });
+    assert.equal(done.status, 0, done.stderr);
+    return done.stdout.trim();
+  };
+  try {
+    git(["init", "-q", "-b", "main"]);
+    git(["commit", "-q", "--allow-empty", "-F", "-"], PERSON, signed("Start", PERSON));
+    const base = git(["rev-parse", "HEAD"]);
+    for (const [author, message] of commits) git(["commit", "-q", "--allow-empty", "-F", "-"], author, message);
+    const head = git(["rev-parse", "HEAD"]);
+    const stubs = 'python3() { echo "commit-message checker run on $(($# - 1)) commit(s)"; }';
+    const script = stubs + "\n" + stepScript(DCO, ["ci.yml", CI]);
+    const env = { ...process.env, ...GIT_ISOLATED, BASE: base, HEAD_SHA: head, BEFORE: "", DEFAULT_BRANCH: "main", GITHUB_REF: "refs/pull/7/merge" };
+    const run = spawnSync(BASH!, ["--noprofile", "--norc", "-eo", "pipefail", "-c", script], { cwd: dir, env, encoding: "utf8" });
+    assert.equal(run.error, undefined);
+    return { status: run.status, out: run.stdout + run.stderr, stdout: run.stdout };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("ci.yml's dco step exempts Dependabot's commits and holds every other commit to its sign-off", { skip: NO_BASH || NO_GIT }, () => {
+  const run = runDco([
+    [DEPENDABOT, DEPENDABOT_MESSAGE],
+    [PERSON, signed("Say why", PERSON)],
+  ]);
+  assert.equal(run.status, 0, run.out);
+  assert.ok(run.stdout.includes("DCO OK: 2 commit(s) inspected: 1 signed off by their author, 1 by Dependabot and exempt"), run.out);
+  assert.ok(run.stdout.includes("commit-message checker run on 2 commit(s)"), run.out);
+  const cases: [string, [string, string]][] = [
+    ["a person", PERSON],
+    ["Dependabot's name only", [DEPENDABOT[0], PERSON[1]]],
+    ["Dependabot's address only", [PERSON[0], DEPENDABOT[1]]],
+  ];
+  for (const [label, author] of cases) {
+    const refused = runDco([
+      [PERSON, signed("Say why", PERSON)],
+      [author, DEPENDABOT_MESSAGE],
+    ]);
+    assert.equal(refused.status, 1, label + ": " + refused.out);
+    assert.ok(refused.stdout.includes("carries no matching Signed-off-by"), label + ": " + refused.out);
+    assert.ok(!refused.stdout.includes("commit-message checker"), label + ": " + refused.out);
+  }
+});
+
+const CORPUS = "Extract the conformance corpus that loquitur-protocol pins";
+
+function findPython(): string | null {
+  for (const candidate of [process.env.LOQUITUR_PYTHON, "python", "python3"].filter((c): c is string => Boolean(c))) {
+    const probe = spawnSync(candidate, ["--version"], { encoding: "utf8" });
+    if (!probe.error && probe.status === 0) return candidate;
+  }
+  return null;
+}
+const PYTHON = findPython();
+const NO_PYTHON = PYTHON === null ? "no Python interpreter on this host (LOQUITUR_PYTHON, python, python3)" : false;
+
+/**
+ * The corpus step run in a new workspace holding a loquitur-protocol whose lock pins a small
+ * archive of one corpus root, and this repository's consumer pin, each changed as given. The step
+ * calls `python`, for which a function of that name runs the interpreter given: `command` keeps the
+ * function from calling itself when that interpreter is the name `python`.
+ */
+function runCorpusStep(change: { archive?: (bytes: Buffer) => Buffer; lock?: (lock: Record<string, unknown>) => void; pin?: (pin: Record<string, unknown>) => void } = {}, python = PYTHON!) {
+  const dir = scratch();
+  try {
+    const protocol = join(dir, "loquitur-protocol");
+    const consumer = join(dir, "loquitur-verify-ts");
+    mkdirSync(join(protocol, "conformance"), { recursive: true });
+    mkdirSync(consumer);
+    const zipPath = join(dir, "built.zip");
+    const made = spawnSync(PYTHON!, ["-I", "-c", [
+      "import sys, zipfile",
+      "with zipfile.ZipFile(sys.argv[1], 'w') as z:",
+      "    z.writestr('loquitur-conformance/vectors/verify.json', '{}')",
+      "    z.writestr('loquitur-conformance/conformance-manifest.json', '{}')",
+    ].join("\n"), zipPath], { encoding: "utf8" });
+    assert.equal(made.status, 0, made.stderr);
+    const built = readFileSync(zipPath);
+    const name = "loquitur-conformance-test.zip";
+    const digest = createHash("sha256").update(built).digest("hex");
+    const lock: Record<string, unknown> = { artifact: `conformance/${name}`, bytes: built.length, sha256: digest };
+    const pin: Record<string, unknown> = { bytes: built.length, name, sha256: digest };
+    change.lock?.(lock);
+    change.pin?.(pin);
+    writeFileSync(join(protocol, "conformance", name), change.archive ? change.archive(built) : built);
+    writeFileSync(join(protocol, "CONFORMANCE_LOCK.json"), JSON.stringify(lock));
+    writeFileSync(join(consumer, "CONFORMANCE_CONSUMER.json"), JSON.stringify({ canonical_artifact: pin }));
+    const githubEnv = join(dir, "github-env");
+    writeFileSync(githubEnv, "");
+    const runnerTemp = join(dir, "runner-temp").replace(/\\/g, "/");
+    mkdirSync(runnerTemp);
+    const script = 'python() { command "$LQ_PYTHON" "$@"; }\n' + stepScript(CORPUS, ["ci.yml", CI]);
+    const env = { ...process.env, LQ_PYTHON: python, RUNNER_TEMP: runnerTemp, GITHUB_ENV: githubEnv.replace(/\\/g, "/") };
+    const run = spawnSync(BASH!, ["--noprofile", "--norc", "-c", script], { cwd: dir, env, encoding: "utf8" });
+    assert.equal(run.error, undefined);
+    return { status: run.status, out: run.stdout + run.stderr, env: readFileSync(githubEnv, "utf8"), runnerTemp };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("ci.yml's corpus step runs where loquitur-protocol is checked out, before the suite", () => {
+  const steps = CI.split("\n");
+  const at = steps.findIndex((line) => line.trim() === "- name: " + CORPUS);
+  assert.ok(at !== -1, "ci.yml has no corpus step");
+  assert.equal(steps[at + 1 + steps.slice(at + 1).findIndex((line) => line.trim().startsWith("if:"))]!.trim(),
+    "if: contains(format(' {0} ', steps.probe.outputs.published), ' loquitur-protocol ')");
+  assert.ok(at < steps.findIndex((line) => line.trim() === "- name: Test (every sibling required)"), "the corpus is extracted after the suite runs");
+});
+
+test("ci.yml's corpus step extracts the pinned archive and requires the corpus", { skip: NO_BASH || NO_PYTHON }, () => {
+  const run = runCorpusStep();
+  assert.equal(run.status, 0, run.out);
+  const root = `${run.runnerTemp}/corpus/loquitur-conformance`;
+  assert.deepEqual(run.env.split(/\r?\n/).filter(Boolean).map((line) => line.replace(/\\/g, "/")), [
+    `LOQUITUR_CORPUS_ROOTS=${root}`, "LOQUITUR_REQUIRE_CORPUS=1",
+  ]);
+});
+
+test("ci.yml's corpus step runs under an interpreter given by name and by path", { skip: NO_BASH || NO_PYTHON }, () => {
+  const found = spawnSync(PYTHON!, ["-I", "-c", "import sys; print(sys.executable)"], { encoding: "utf8" });
+  assert.equal(found.status, 0, found.stderr);
+  const names = ["python", "python3"].filter((name) => {
+    const probe = spawnSync(name, ["--version"], { encoding: "utf8" });
+    return !probe.error && probe.status === 0;
+  });
+  for (const python of [found.stdout.trim(), ...names]) {
+    const run = runCorpusStep({}, python);
+    assert.equal(run.status, 0, `${python}: ${run.out}`);
+  }
+});
+
+test("ci.yml's corpus step refuses an archive that is not the one both pins name", { skip: NO_BASH || NO_PYTHON }, () => {
+  const cases: Array<[string, Parameters<typeof runCorpusStep>[0], string]> = [
+    ["a changed byte", { archive: (b) => { const c = Buffer.from(b); c.writeUInt8(c.readUInt8(c.length - 1) ^ 1, c.length - 1); return c; } }, "is not the archive CONFORMANCE_LOCK.json pins"],
+    ["another size in the lock", { lock: (l) => { l.bytes = Number(l.bytes) + 1; } }, "is not the archive CONFORMANCE_LOCK.json pins"],
+    ["another consumer digest", { pin: (p) => { p.sha256 = "0".repeat(64); } }, "CONFORMANCE_CONSUMER.json pins another archive"],
+    ["another consumer name", { pin: (p) => { p.name = "loquitur-conformance-other.zip"; } }, "CONFORMANCE_CONSUMER.json pins another archive"],
+    ["no archive at the lock's path", { lock: (l) => { l.artifact = "conformance/missing.zip"; } }, "is not a file"],
+  ];
+  for (const [label, change, message] of cases) {
+    const run = runCorpusStep(change);
+    assert.notEqual(run.status, 0, label + ": " + run.out);
+    assert.ok(run.out.includes(message), label + ": " + run.out);
+    assert.equal(run.env, "", label + ": the step wrote the environment of the steps after it");
+  }
 });

@@ -19,16 +19,46 @@ application's concern.
 ## Status
 
 <!-- lq-include: status -->
-- **0.1.0 preview (Alpha).** The API is not a stable contract and may change in a later 0.x
-  release. The package is not production-grade.
+- **0.1.1 preview (Alpha).** The API is not a stable contract and may change in a later 0.x
+  release. The package is not production-grade and not for use with real assets.
 - Not yet published to a package index: build it from a clone of `loquitur-verify-ts`
   ([Installation](https://github.com/loquitur-dev/loquitur-verify-ts/blob/main/README.md#installation)).
 - No independent cryptographic review of this protocol or its reference verifiers has been
   done yet.
+- One person maintains the project. The specification, the schemas package, both reference
+  verifiers, their tools and their tests were written by the maintainer with the help of AI
+  tools; the maintainer's own testing, the conformance corpus included, is internal
+  verification, not an audit.
 - What it does not check, and its limits:
   [What it does not verify](https://github.com/loquitur-dev/loquitur-verify-ts/blob/main/README.md#what-it-does-not-verify) and
   [Scope and limits](https://github.com/loquitur-dev/loquitur-verify-ts/blob/main/README.md#scope-and-limits).
+- What may change before 1.0.0, and how a change is announced:
+  [`STABILITY.md`](https://github.com/loquitur-dev/loquitur-verify-ts/blob/main/STABILITY.md).
 <!-- lq-include-end: status -->
+
+## How this project is built
+
+- One person, the maintainer, maintains the protocol specification, the schemas package and the
+  two reference verifiers.
+- The specification, the schemas package, both reference verifiers, their tools and their tests
+  were written by the maintainer with the help of AI tools; the maintainer's own testing, the
+  conformance corpus included, is internal verification, not an audit.
+- The maintainer reads every change before it is merged and is responsible for it. Each commit
+  the maintainer makes carries the maintainer's Developer Certificate of Origin sign-off, which
+  records that responsibility, and uses the no-reply address GitHub gives the maintainer's
+  account, so that no personal address is published. A commit made by Dependabot, which proposes
+  updates of pinned dependencies, carries Dependabot's own sign-off instead, and is merged only
+  after the maintainer has read it.
+- Continuous integration runs the tests and checks of each repository on every pull request and on
+  every push to the default branch.
+- Canonical JSON is produced by third-party implementations of RFC 8785: the `rfc8785` package in
+  Python and the `canonicalize` package in TypeScript. Signature verification is compared with the
+  Wycheproof secp256k1 test vectors, and the Python verifier with secp256k1 cross vectors whose
+  verdicts were produced with `@noble/curves`.
+- The two reference verifiers are compared with each other and with the conformance corpus. The
+  maintainer wrote both of them and the corpus, so their agreement is not independent evidence.
+- No independent security or cryptographic review of the specification, the schemas package or
+  either verifier has been done.
 
 ## Start here
 
@@ -84,7 +114,7 @@ members and not the informative ones.
 |---|---|---|---|
 | `OFFLINE_OK` | `PASS` | 0 | every requested check was established |
 | `OFFLINE_FAIL` | `FAIL` | 1 | a check did not hold, or content was refused |
-| `OFFLINE_REVIEW` | `REVIEW` | 2 | nothing failed, and a requested check is not established; `review_reasons` says why |
+| `OFFLINE_REVIEW` | `REVIEW` | 2 | nothing failed, and a review reason holds; `review_reasons` says which. Every requested check can still be established, as when the registry entry commits `WARN` or `REVIEW` |
 | `UNSUPPORTED_VERSION` | `null` | 4 | an object of a known type carries a well-formed version this verifier does not support; the single error `unsupported_version` names the object and the version |
 | `HOST_FAILURE` | `null` | 5 | the host failed an operation on the input; the failure is the host's, can be repeated, and says nothing about the evidence |
 
@@ -101,8 +131,11 @@ inspect or read a member for any reason other than finding nothing there throws
 does so for a directory on the member's path that the host fails to list. The layer is then
 refused, and its presence flags record what the verifier saw: a member in the reader's listing,
 or one a reader without a listing threw `BundleReadError` for, is present; a member whose entry
-the Node reader failed to reach or inspect was not seen. A run whose only errors are the host's
-is `HOST_FAILURE`; beside a content failure it is `OFFLINE_FAIL`. The input path is read as it
+the Node reader failed to reach or inspect was not seen. A refused layer fails, so such a run is
+`OFFLINE_FAIL`, exit 1, with the host error among its errors (`report-contract.md` section 3.1).
+A host failure on a document beside the bundle, the receipt included, refuses no layer: a run
+whose only errors are those, or a failure to list a directory that holds no declared member, is
+`HOST_FAILURE`, exit 5, and beside a content failure it is `OFFLINE_FAIL`. The input path is read as it
 is written (`report-contract.md` section 5.3): the empty path and a path longer than the host
 allows find nothing (`input_not_found`, `HOST_FAILURE`), and on Windows a device that Node's stat
 cannot describe, and every path in the named-pipe namespace, is `unsupported_input`.
@@ -126,8 +159,9 @@ part in any outcome (enforced by the allow-list in `scripts/check-verdict-path-i
 
 ## Requirements
 
-- Node.js 22 or later (`engines` in `package.json`). CI runs the suite on Node 22 and 24, on
-  Linux; the suite also passes on Windows locally. macOS is not tested. JSON is decoded by the
+- Node.js 22 or later (`engines` in `package.json`). Continuous integration runs the suite on
+  Node 22 and 24, on Linux only; the maintainer also runs it on Windows, with no published
+  record, and macOS is not tested. JSON is decoded by the
   package's own tokenizer, never by the host's `JSON.parse`, so a value the verifier hashes
   depends on the document's text alone.
 - An ES module consumer: the package is ESM only (`"type": "module"`), with no CommonJS build
@@ -152,18 +186,18 @@ are the same in PowerShell and in a POSIX shell:
 ```bash
 cd loquitur-verify-ts
 npm ci
-npm pack        # builds dist/ and writes loquitur-verify-0.1.0.tgz
+npm pack        # builds dist/ and writes loquitur-verify-0.1.1.tgz
 cd ../your-project
-npm install ../loquitur-verify-ts/loquitur-verify-0.1.0.tgz
+npm install ../loquitur-verify-ts/loquitur-verify-0.1.1.tgz
 ```
 <!-- lq-include-end: installation -->
 
 ## Try it
 
 <!-- lq-include: try-it -->
-`examples/verify-test-vectors.mjs` verifies the bundles in `test-vectors/` through the package's
-public entry point and compares each report with the outcome `test-vectors/verify.json` records
-for it. From a clone:
+`examples/verify-test-vectors.mjs` verifies five of the cases `test-vectors/verify.json` records,
+through the package's public entry point, and compares each report's status, verdict, exit code
+and per-check results with the outcome recorded for it. From a clone:
 
 ```bash
 npm ci
@@ -383,17 +417,20 @@ implemented as written; it is not independent evidence that the specification is
   lowercase hexadecimal characters and compared as the whole string; the sidecar files carry
   the 64 characters alone.
 - **Signatures**: secp256k1 ECDSA-SHA256 with mandatory low-S, over the signing envelope v2 of
-  loquitur-protocol `docs/specification/signing-envelope-v2.md`: a fixed Loquitur prefix, then
-  the RFC 8785 bytes of an envelope whose payload, `registry_entry_signing_payload_v2`, is the
-  registry entry without `signature`, `anchor` and `anchored_at`, so anchoring never changes
-  signed bytes. This version
+  loquitur-protocol `docs/specification/signing-envelope-v2.md`: a fixed prefix whose bytes begin
+  with `LOQUITUR`, then the RFC 8785 bytes of an envelope whose payload,
+  `registry_entry_signing_payload_v2`, is the registry entry without `signature`, `anchor` and
+  `anchored_at`, so anchoring never changes signed bytes. The prefix is a fixed technical constant
+  that identifies the format: it is not a trademark claim, and it does not change if the project's
+  name changes. This version
   defines no earlier signing payload: a signature object without `payload_id` and
   `payload_version` breaks the entry's contract, and no option verifies it. A well-formed later
   payload is an unsupported version (`UNSUPPORTED_VERSION`, exit 4), and unknown payload
   metadata never falls back.
-- **Shared vectors**: the suite runs the cross-language vectors in `test-vectors/`: canonical
-  bytes, signature results, and full verify reports that `loquitur-verify` produced from the
-  same fixtures.
+- **Shared vectors**: the suite runs the vectors in `test-vectors/`: canonical bytes, signature
+  results and, for each verify case, the status, verdict, exit code and per-check results that
+  `verify.json` records. The comparison of full reports between the two verifiers is the
+  corpus's (`conformance-testing.md` section 7).
 
 ## Scope and limits
 
@@ -488,6 +525,20 @@ implemented as written; it is not independent evidence that the specification is
   is not in canonical form the two verifiers record different digests in this informative member.
 - Verdict narrative rendering (explanations for several audiences) lives in the Python
   `loquitur-verify[narrative]` extra and is not replicated here.
+- Memory and time are bounded only by the input bounds, as `threat-model.md` section 4 says, and
+  within them some inputs cost much. A `manifest.json` within the 20 MiB member bound that
+  declares tens of thousands of deeply nested names makes the member-name conflict check keep
+  every directory each name implies: about 3 GB and over a minute of processor time for 61,000
+  names 125 levels deep, measured on one machine. Where the Node.js heap is limited to about
+  2 GB, such a manifest exhausts it, and Node.js ends the process with a fatal out-of-memory error
+  and no report, which the calling code cannot catch. The registry entry and the trust registry
+  have no size bound: the 20 MiB bound applies to bundle members only, and a 30 MB registry entry
+  cost up to about 3 GB. None of the hostile manifests measured gives `PASS`; a run that completes
+  is `OFFLINE_FAIL`. The size of a registry entry or a trust registry decides no verdict: a valid
+  document made large with whitespace is judged as the same document without it. Verify
+  material from a party you do not trust in a process whose memory and time you limit, treat a
+  process that ends without a report as a failed run, and bound the size of the documents you
+  pass. `docs/preview-limitations.md` of `loquitur-protocol` lists the same limits.
 <!-- lq-include-end: scope-and-limits -->
 
 ## Conformance
@@ -499,8 +550,10 @@ pins by digest. This repository reads that corpus and never changes it. Its own 
 `test-vectors/`, are local implementation tests: some files are identical to the corpus's, some
 differ, some exist only here, and none redefines what the protocol expects. The corpus is
 pinned by `CONFORMANCE_CONSUMER.json`, and the generated types by `SCHEMA_TYPES_LOCK.json`;
-`test-vectors/` is neither: the copies of corpus files it holds are kept in step with the
-pinned corpus by the maintainer's own checks; the corpus source is not published.
+`test-vectors/` is neither: the maintainer keeps the copies of corpus files it holds in step with
+the pinned corpus by checks that are not published, and a reader can compare them with the archive
+in `loquitur-protocol`. The repository the corpus is built from, `loquitur-conformance`, is not
+published.
 
 ## Links
 
@@ -521,6 +574,11 @@ Licensed under either of
 
 at your option. The SPDX license expression is `MIT OR Apache-2.0`. Copyright 2026 Andrea Venè;
 [`NOTICE`](NOTICE) credits the third-party test data, which keeps its own license.
+
+Patents: the Apache License, Version 2.0 includes a patent license from each contributor (its
+section 3). The MIT license contains no express patent license, so a recipient who chooses MIT
+does not receive that patent license. The project makes no patent commitment beyond the licenses
+themselves.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in
 this repository by you, as defined in the Apache-2.0 license, is dual licensed as above, without

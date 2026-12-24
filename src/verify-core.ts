@@ -695,18 +695,44 @@ interface ManifestResult {
   shape_ok: boolean;
   ok: boolean;
   manifest: Json;
+  /**
+   * The manifest digest the link compares (registry-link.md section 4): the canonical digest of
+   * manifest.json as the verifier loaded it, whatever became of its sidecar's comparison and of
+   * the members it declares; null when there is none.
+   */
   manifest_actual: string | null;
+  /** The loaded manifest's `bundle_id` when it is a non-blank string, else null: what the link compares. */
+  bundle_id: string | null;
   manifest_verified: string | null;
 }
 
 const MANIFEST_UNAVAILABLE: ManifestResult = {
   present: false, refused: null, manifest_sha256_ok: false, files_ok: false, shape_ok: false, ok: false,
-  manifest: null, manifest_actual: null, manifest_verified: null,
+  manifest: null, manifest_actual: null, bundle_id: null, manifest_verified: null,
 };
 
-/** The manifest layer of a run whose host failed to read a member it reads: refused, presence as seen. */
+/** The loaded manifest's bundle_id, when it is a string with a code point outside W. */
+function linkedBundleId(manifest: Json): string | null {
+  return isPlainObject(manifest) && nonBlankString(manifest.bundle_id) ? (manifest.bundle_id as string) : null;
+}
+
+/**
+ * The manifest layer of a run whose host failed to read a member it reads: refused, presence as
+ * seen. The layer is refused, but a manifest.json the host did read still has the digest the link
+ * compares (registry-link.md section 4): only a manifest.json that is not a regular member, cannot
+ * be loaded or canonicalized, or a manifest.sha256 that is not a regular member, leaves none. A
+ * manifest.json the host failed to read was not loaded, and has none.
+ */
 function manifestUnread(r: BundleReader): ManifestResult {
-  return { ...MANIFEST_UNAVAILABLE, present: seen(r, "manifest.json") };
+  const member = attempt(() => readJsonMember(r, "manifest.json"));
+  const judged = judgeManifest(member, attempt(() => readSidecar(r, "manifest.sha256")));
+  const linked = member !== UNREAD && judged.refused === null ? judged.actual : null;
+  return {
+    ...MANIFEST_UNAVAILABLE,
+    present: seen(r, "manifest.json"),
+    manifest_actual: linked,
+    bundle_id: linked !== null && member !== UNREAD ? linkedBundleId(member.value) : null,
+  };
 }
 
 /**
@@ -760,7 +786,7 @@ function verifyManifest(r: BundleReader): ManifestResult {
   const manifest_verified = shape_ok && manifest_sha256_ok ? actual : null;
   return {
     present: true, refused: null, manifest_sha256_ok, files_ok, shape_ok,
-    ok: manifest_sha256_ok && files_ok && shape_ok, manifest, manifest_actual: actual, manifest_verified,
+    ok: manifest_sha256_ok && files_ok && shape_ok, manifest, manifest_actual: actual, bundle_id: linkedBundleId(manifest), manifest_verified,
   };
 }
 
@@ -1907,8 +1933,9 @@ function verifyBundleFilesUncontained(host: BundleReader, opts: VerifyOptions, c
   const p1 = judgedP1.result;
   if (judgedP1.refused !== null) errors.push(error("p1_verification_failed", judgedP1.refused));
   if (judgedP1.readFailed !== null) errors.push(error("p1_read_failed", judgedP1.readFailed));
-  // A layer the host failed to read is unread, not failed: what depends on its digest is not
-  // evaluated either, and the run is HOST_FAILURE unless something else fails.
+  // A layer the host failed to read is refused, and a refused layer fails (report-contract.md
+  // section 3.1): the run is OFFLINE_FAIL with the host error among its errors. What reads the
+  // layer's digest reads the digest the layer still has (registry-link.md section 4).
   const manifestUnreadByHost = judgedManifest.readFailed !== null && judgedManifest.refused === null;
   const p1UnreadByHost = judgedP1.readFailed !== null && judgedP1.refused === null;
   // The P1 digest the links compare is known when p1.json and its sidecar were read and P1 verified
@@ -1935,7 +1962,6 @@ function verifyBundleFilesUncontained(host: BundleReader, opts: VerifyOptions, c
     errors.push(error("envelope_incomplete", "exactly one of envelope_env1.json and envelope.sha256 is present"));
   }
   if (judgedEnvelope.readFailed !== null) errors.push(error("envelope_read_failed", judgedEnvelope.readFailed));
-  const envelopeUnreadByHost = judgedEnvelope.readFailed !== null && judgedEnvelope.refused === null;
 
   // A trust registry says which issuers may sign registry entries; without an entry there is
   // nothing for it to authorize (registry-link.md section 7). The registry is not parsed.
@@ -1957,16 +1983,19 @@ function verifyBundleFilesUncontained(host: BundleReader, opts: VerifyOptions, c
       ? parseRegistryEntry(entryDocument as never)
       : { ok: false, errors: [entryNoFile ? "$: the registry entry's path names no regular file" : entryReadFailed ? "$: the host failed to read the registry entry" : "$: the registry entry is not a strict JSON object"] };
   // The rows of the link result are read in order (registry-link.md section 5): a link whose input
-  // is absent or unread is null whatever else holds. A bundle with no receipt has nothing to link:
-  // the link is not established, which is a review reason, not an error.
+  // is absent or unread is null whatever else holds. The documents the link reads are the entry and
+  // the receipt; a bundle member the host failed to read is not one of them, and leaves the link
+  // to the digests its layer still has (registry-link.md section 4): no manifest digest when the
+  // host failed to read manifest.json, no P1 digest when it failed to read p1.json or p1.sha256.
+  // A bundle with no receipt has nothing to link: the link is not established, which is a review
+  // reason, not an error.
   const noReceipt = !receipt.present;
   const rl: LinkResult | null = parsedEntry === null
     ? null
-    : receipt.readFailed || entryUnread || noReceipt || manifestUnreadByHost || p1DigestUnread
+    : receipt.readFailed || entryUnread || noReceipt
       ? { ok: null, receiptUncanonicalisable: false }
       : parsedEntry.ok
-        ? verifyRegistryLink(receipt, parsedEntry.value, m.manifest_actual,
-          m.manifest !== null && nonBlankString(m.manifest.bundle_id) ? m.manifest.bundle_id : null, p1.p1_actual)
+        ? verifyRegistryLink(receipt, parsedEntry.value, m.manifest_actual, m.bundle_id, p1.p1_actual)
         : { ok: false, receiptUncanonicalisable: receiptCannotBeCanonicalised(receipt) };
   // The link's errors (report-contract.md section 5.3), each a predicate over the inputs, judged on
   // its own.
@@ -2057,9 +2086,11 @@ function verifyBundleFilesUncontained(host: BundleReader, opts: VerifyOptions, c
   const ordered = orderedErrors(errors);
   const contentError = ordered.some((e) => !HOST_ERROR_CODES.has(e.code));
   const hostError = ordered.some((e) => HOST_ERROR_CODES.has(e.code));
-  const manifestFailed = !manifestUnreadByHost && !m.ok;
-  const p1Failed = !p1UnreadByHost && p1.status === STATUS_OFFLINE_FAIL;
-  const envelopeFailed = !envelopeUnreadByHost && env.status === STATUS_OFFLINE_FAIL;
+  // A layer refused by a host failure on a member it reads fails like any refused layer
+  // (report-contract.md section 3.1: rule 4 comes before rule 5).
+  const manifestFailed = !m.ok;
+  const p1Failed = p1.status === STATUS_OFFLINE_FAIL;
+  const envelopeFailed = env.status === STATUS_OFFLINE_FAIL;
   const linkFailed = rl !== null && rl.ok === false;
   const failure = contentError || manifestFailed || p1Failed || envelopeFailed || linkFailed || committed === "FAIL" || trustFailed;
 
@@ -2095,8 +2126,7 @@ function verifyBundleFilesUncontained(host: BundleReader, opts: VerifyOptions, c
     envelope_present: env.envelope_present,
     envelope_sha256: env.envelope_sha256_ok,
     // bundle-objects.md section 6: beside both the envelope and its sidecar, a link to a layer the
-    // host failed to read does not hold (false) in the per-check results, though it fails nothing
-    // in the run: the host failure decides the status (report-contract.md section 3.1).
+    // host failed to read does not hold (false).
     envelope_links: env.links_ok === null && (manifestUnreadByHost || p1DigestUnread) && env.envelope_present && env.envelope_sha256_ok !== null
       && exists(reader, "envelope.sha256") ? false : env.links_ok,
     // Only an authorization run evaluates the issuer signature.
