@@ -521,18 +521,23 @@ test("a manual run on a tag is refused before anything else runs", { skip: NO_BA
 
 test("the verify job refuses a CHANGELOG section with no text", { skip: NO_BASH }, () => {
   const step = "The CHANGELOG has a section for the version, with text in it";
-  const cases: [string, string, RegExp | null][] = [
+  const cases: [string, string, RegExp | null, string?][] = [
+    ["a tag with a date", "## [1.2.3] - 2026-10-17\n\nThe text.\n", null, "push"],
+    ["a tag with a leap day", "## [1.2.3] - 2028-02-29\n\nThe text.\n", null, "push"],
+    ["a tag with no date", "## [1.2.3]\n\nThe text.\n", /carries no date; a release tag needs/, "push"],
+    ["a tag with a day that does not exist", "## [1.2.3] - 2026-02-30\n\nThe text.\n", /names no calendar day: 2026-02-30/, "push"],
+    ["a tag with a month that does not exist", "## [1.2.3] - 2026-13-01\n\nThe text.\n", /names no calendar day: 2026-13-01/, "push"],
     ["with text", "# Changelog\n\n## [1.2.3] - 2026-10-17\n\n### Added\n- a thing\n\n## [1.2.2]\n\nolder\n", null],
     ["text after blank lines, at the end", "# Changelog\n\n## [1.2.3]\n\n\nThe text.\n", null],
     ["empty before the next section", "# Changelog\n\n## [1.2.3]\n\n## [1.2.2]\n\nolder\n", /section for 1\.2\.3 has no text/],
     ["empty at the end of the file", "# Changelog\n\n## [1.2.2]\n\nolder\n\n## [1.2.3]\n\n", /section for 1\.2\.3 has no text/],
     ["no section", "# Changelog\n\n## [1.2.2]\n\nolder\n", /has no section heading for 1\.2\.3/],
   ];
-  for (const [label, changelog, refusal] of cases) {
+  for (const [label, changelog, refusal, event = "workflow_dispatch"] of cases) {
     const dir = scratch();
     try {
       writeFileSync(join(dir, "CHANGELOG.md"), changelog);
-      const run = runStep(step, dir, { VERSION: "1.2.3" });
+      const run = runStep(step, dir, { VERSION: "1.2.3", EVENT: event });
       if (refusal === null) {
         assert.equal(run.status, 0, label + ": " + run.out);
       } else {
@@ -1092,9 +1097,11 @@ const NO_PYTHON = PYTHON === null ? "no Python interpreter on this host (LOQUITU
 
 /**
  * The corpus step run in a new workspace holding a loquitur-protocol whose lock pins a small
- * archive of one corpus root, and this repository's consumer pin, each changed as given.
+ * archive of one corpus root, and this repository's consumer pin, each changed as given. The step
+ * calls `python`, for which a function of that name runs the interpreter given: `command` keeps the
+ * function from calling itself when that interpreter is the name `python`.
  */
-function runCorpusStep(change: { archive?: (bytes: Buffer) => Buffer; lock?: (lock: Record<string, unknown>) => void; pin?: (pin: Record<string, unknown>) => void } = {}) {
+function runCorpusStep(change: { archive?: (bytes: Buffer) => Buffer; lock?: (lock: Record<string, unknown>) => void; pin?: (pin: Record<string, unknown>) => void } = {}, python = PYTHON!) {
   const dir = scratch();
   try {
     const protocol = join(dir, "loquitur-protocol");
@@ -1123,8 +1130,8 @@ function runCorpusStep(change: { archive?: (bytes: Buffer) => Buffer; lock?: (lo
     writeFileSync(githubEnv, "");
     const runnerTemp = join(dir, "runner-temp").replace(/\\/g, "/");
     mkdirSync(runnerTemp);
-    const script = 'python() { "$LQ_PYTHON" "$@"; }\n' + stepScript(CORPUS, ["ci.yml", CI]);
-    const env = { ...process.env, LQ_PYTHON: PYTHON!, RUNNER_TEMP: runnerTemp, GITHUB_ENV: githubEnv.replace(/\\/g, "/") };
+    const script = 'python() { command "$LQ_PYTHON" "$@"; }\n' + stepScript(CORPUS, ["ci.yml", CI]);
+    const env = { ...process.env, LQ_PYTHON: python, RUNNER_TEMP: runnerTemp, GITHUB_ENV: githubEnv.replace(/\\/g, "/") };
     const run = spawnSync(BASH!, ["--noprofile", "--norc", "-c", script], { cwd: dir, env, encoding: "utf8" });
     assert.equal(run.error, undefined);
     return { status: run.status, out: run.stdout + run.stderr, env: readFileSync(githubEnv, "utf8"), runnerTemp };
@@ -1149,6 +1156,19 @@ test("ci.yml's corpus step extracts the pinned archive and requires the corpus",
   assert.deepEqual(run.env.split(/\r?\n/).filter(Boolean).map((line) => line.replace(/\\/g, "/")), [
     `LOQUITUR_CORPUS_ROOTS=${root}`, "LOQUITUR_REQUIRE_CORPUS=1",
   ]);
+});
+
+test("ci.yml's corpus step runs under an interpreter given by name and by path", { skip: NO_BASH || NO_PYTHON }, () => {
+  const found = spawnSync(PYTHON!, ["-I", "-c", "import sys; print(sys.executable)"], { encoding: "utf8" });
+  assert.equal(found.status, 0, found.stderr);
+  const names = ["python", "python3"].filter((name) => {
+    const probe = spawnSync(name, ["--version"], { encoding: "utf8" });
+    return !probe.error && probe.status === 0;
+  });
+  for (const python of [found.stdout.trim(), ...names]) {
+    const run = runCorpusStep({}, python);
+    assert.equal(run.status, 0, `${python}: ${run.out}`);
+  }
 });
 
 test("ci.yml's corpus step refuses an archive that is not the one both pins name", { skip: NO_BASH || NO_PYTHON }, () => {

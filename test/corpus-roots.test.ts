@@ -83,7 +83,8 @@ function surface(report: Run): Run {
     exit_code: report.exit_code,
     reason: report.outcome?.reason,
     errors: (report.errors ?? []).map((error: Run) => error.code),
-    trust_registry: report.trust_registry ?? null,
+    // A report always carries the member, so one that lacks it is not one that says null.
+    trust_registry: report.trust_registry === undefined ? "absent" : report.trust_registry,
     checks_requested: report.checks_requested,
     checks_established: report.checks_established,
     review_reasons: report.review_reasons,
@@ -108,8 +109,8 @@ function differences(expected: Run, actual: Run): string[] {
   // null, and a declared object only by an object, whose three statuses are then compared.
   if ("trust_registry" in expected) {
     const declared = expected.trust_registry;
-    const got = actual.trust_registry ?? null;
-    if (declared === null || got === null) {
+    const got = actual.trust_registry;
+    if (declared === null || got === null || typeof got !== "object") {
       if (declared !== got) found.push(`trust_registry is ${JSON.stringify(got)}, declared ${JSON.stringify(declared)}`);
     } else {
       for (const [member, value] of Object.entries(declared as Run)) {
@@ -216,6 +217,10 @@ test("a declared null trust registry is matched only by null, and an object only
   assert.equal(differences({ trust_registry: null }, { trust_registry: object }).length, 1);
   assert.equal(differences({ trust_registry: object }, { trust_registry: null }).length, 1);
   assert.equal(differences({ trust_registry: object }, { trust_registry: { ...object, signature_status: null } }).length, 1);
+  // A report without the member reproduces neither a declared null nor a declared object.
+  assert.equal(surface({ trust_registry: null }).trust_registry, null);
+  assert.equal(differences({ trust_registry: null }, surface({})).length, 1);
+  assert.equal(differences({ trust_registry: object }, surface({})).length, 1);
   // An absent declaration constrains nothing.
   assert.deepEqual(differences({}, { trust_registry: object }), []);
 });

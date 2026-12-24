@@ -80,6 +80,7 @@ jobs:
       - name: The CHANGELOG has a section for the version, with text in it
         shell: bash
         env:
+          EVENT: ${{ github.event_name }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
@@ -100,6 +101,21 @@ jobs:
           ' CHANGELOG.md; then
             echo "::error::the CHANGELOG.md section for $VERSION has no text"
             exit 1
+          fi
+          # A tag needs the date, a day of the calendar; a dry run takes the undated heading, which
+          # the default branch carries until the last commit before the tag.
+          if [ "$EVENT" = "push" ]; then
+            line="$(sed -n "${start}p" CHANGELOG.md)"
+            day="${line#"## [$VERSION]"}"
+            day="${day# - }"
+            if [ -z "$day" ]; then
+              echo "::error::the CHANGELOG.md heading for $VERSION carries no date; a release tag needs ## [$VERSION] - YYYY-MM-DD"
+              exit 1
+            fi
+            if [ "$(node -p 'new Date(process.argv[1] + "T00:00:00Z").toISOString().slice(0, 10)' "$day" 2>/dev/null)" != "$day" ]; then
+              echo "::error::the CHANGELOG.md heading for $VERSION names no calendar day: $day"
+              exit 1
+            fi
           fi
       - name: The tag is vX.Y.Z of that version, annotated, signed and on the default branch
         if: github.event_name == 'push'
