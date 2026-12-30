@@ -4,7 +4,7 @@ All notable changes to `@loquitur/verify` are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project targets semantic versioning once the public API stabilizes.
 
-## [0.1.1]
+## [0.1.1] - 2026-12-31
 
 A release of the 0.1 preview. It corrects and adds text, adds release and repository checks, and
 fixes one place where the verifier did not do what the specification requires (see "Fixed"); it
